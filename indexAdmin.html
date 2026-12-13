@@ -855,9 +855,13 @@
                     </div>
                 </div>
 
-                <!-- Section: Koneksi Broker & Topik MQTT -->
+                <!-- Section: Koneksi Backend PostgreSQL & Topik MQTT -->
                 <div class="setting-section">
-                    <h3 class="setting-section-title">Koneksi Broker &amp; Topik MQTT</h3>
+                    <h3 class="setting-section-title">Koneksi Backend PostgreSQL &amp; Topik MQTT</h3>
+                    <div class="setting-field" style="margin-bottom:12px;">
+                        <label class="setting-label" for="set_api_base_url">Backend REST API URL (PostgreSQL)</label>
+                        <input type="text" class="setting-input" id="set_api_base_url" value="" placeholder="Otomatis (/api) atau https://domain-proxmox/api" />
+                    </div>
                     <div class="setting-grid-2">
                         <div class="setting-field">
                             <label class="setting-label">Broker MQTT (WebSocket URL / Host)</label>
@@ -980,6 +984,7 @@
 
 
     <script src="https://unpkg.com/aos@2.3.4/dist/aos.js"></script>
+    <script src="js/api-config.js"></script>
     <script src="js/admin.js"></script>
     <script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
     <script src="js/mqtt-client.js"></script>

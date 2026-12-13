@@ -113,6 +113,7 @@
         mqttTopicSub: 'tefa/hidroponik/sensor',
         mqttTopicPub: 'tefa/hidroponik/control',
         mqttTopicStatus: 'tefa/hidroponik/status',
+        apiBaseUrl: '',
         intervalMinutes: '1',
         pump_A: 'off',
         pump_B: 'off',
@@ -763,6 +764,7 @@
                 document.getElementById('set_temp_max').value = saved.tempMax || defaultSettings.tempMax;
                 document.getElementById('set_hum_min').value = saved.humMin || defaultSettings.humMin;
                 document.getElementById('set_hum_max').value = saved.humMax || defaultSettings.humMax;
+                if (document.getElementById('set_api_base_url')) document.getElementById('set_api_base_url').value = saved.apiBaseUrl || defaultSettings.apiBaseUrl;
                 if (document.getElementById('set_mqtt_broker')) document.getElementById('set_mqtt_broker').value = saved.mqttBroker || defaultSettings.mqttBroker;
                 if (document.getElementById('set_mqtt_topic_sub')) document.getElementById('set_mqtt_topic_sub').value = saved.mqttTopicSub || defaultSettings.mqttTopicSub;
                 if (document.getElementById('set_mqtt_topic_pub')) document.getElementById('set_mqtt_topic_pub').value = saved.mqttTopicPub || defaultSettings.mqttTopicPub;
@@ -856,6 +858,7 @@
                 document.getElementById('set_temp_max').value = defaultSettings.tempMax;
                 document.getElementById('set_hum_min').value = defaultSettings.humMin;
                 document.getElementById('set_hum_max').value = defaultSettings.humMax;
+                if (document.getElementById('set_api_base_url')) document.getElementById('set_api_base_url').value = defaultSettings.apiBaseUrl;
                 if (document.getElementById('set_mqtt_broker')) document.getElementById('set_mqtt_broker').value = defaultSettings.mqttBroker;
                 if (document.getElementById('set_mqtt_topic_sub')) document.getElementById('set_mqtt_topic_sub').value = defaultSettings.mqttTopicSub;
                 if (document.getElementById('set_mqtt_topic_pub')) document.getElementById('set_mqtt_topic_pub').value = defaultSettings.mqttTopicPub;
@@ -877,11 +880,15 @@
                         statusTopic: defaultSettings.mqttTopicStatus
                     });
                 }
+                if (typeof window.updatePostgresApiConfig === 'function') {
+                    window.updatePostgresApiConfig(defaultSettings.apiBaseUrl);
+                }
             });
         }
 
         if (saveBtn) {
             saveBtn.addEventListener('click', function () {
+                var apiBaseEl = document.getElementById('set_api_base_url');
                 var mqttBrokerEl = document.getElementById('set_mqtt_broker');
                 var mqttSubEl = document.getElementById('set_mqtt_topic_sub');
                 var mqttPubEl = document.getElementById('set_mqtt_topic_pub');
@@ -900,6 +907,7 @@
                     tempMax: document.getElementById('set_temp_max').value.trim(),
                     humMin: document.getElementById('set_hum_min').value.trim(),
                     humMax: document.getElementById('set_hum_max').value.trim(),
+                    apiBaseUrl: (apiBaseEl && apiBaseEl.value.trim()) || '',
                     mqttBroker: (mqttBrokerEl && mqttBrokerEl.value.trim()) || defaultSettings.mqttBroker,
                     mqttTopicSub: (mqttSubEl && mqttSubEl.value.trim()) || defaultSettings.mqttTopicSub,
                     mqttTopicPub: (mqttPubEl && mqttPubEl.value.trim()) || defaultSettings.mqttTopicPub,
@@ -933,6 +941,13 @@
                         publishTopic: newSettings.mqttTopicPub,
                         statusTopic: newSettings.mqttTopicStatus
                     });
+                }
+
+                if (typeof window.updatePostgresApiConfig === 'function') {
+                    window.updatePostgresApiConfig(newSettings.apiBaseUrl);
+                }
+                if (typeof window.syncSettingsToPostgres === 'function') {
+                    window.syncSettingsToPostgres(newSettings);
                 }
 
                 // Publish setting ke MQTT dalam format JSON tefa/hidroponik/control

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="id">
 
 <head>
     <meta charset="UTF-8" />
@@ -664,56 +664,47 @@
         </div>
     </div>
 
-    <!-- Notification Modal (notifikasi.svg) -->
+    <!-- Notification Modal (Clean Minimalist Feed) -->
     <div class="notif-modal-backdrop" id="notifModalBackdrop" role="dialog" aria-modal="true"
         aria-labelledby="notifModalTitle">
         <div class="notif-modal" id="notifModal">
-            <!-- Header -->
             <div class="notif-header">
                 <div class="notif-header-text">
-                    <h3 class="notif-title" id="notifModalTitle">Notifikasi Sensor</h3>
-                    <div class="notif-subtitle">Sistem Monitoring TeFa Hidroponik</div>
+                    <h3 class="notif-title" id="notifModalTitle">Notifikasi</h3>
                 </div>
                 <div class="notif-header-actions">
-                    <button class="notif-btn-clear" id="notifBtnClearAll" type="button" title="Hapus Semua Notifikasi"
-                        aria-label="Hapus Semua Notifikasi" disabled>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polyline points="3 6 5 6 21 6" />
-                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                            <path d="M10 11v6" />
-                            <path d="M14 11v6" />
-                            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                        </svg>
-                        <span>Hapus</span>
-                    </button>
                     <button class="notif-btn-close" id="notifBtnClose" type="button" aria-label="Tutup Notifikasi">
-                        <svg viewBox="0 0 14 14" fill="none">
-                            <line x1="2" y1="2" x2="12" y2="12" />
-                            <line x1="12" y1="2" x2="2" y2="12" />
+                        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <line x1="3" y1="3" x2="13" y2="13" />
+                            <line x1="13" y1="3" x2="3" y2="13" />
                         </svg>
                     </button>
                 </div>
             </div>
 
-            <!-- Header Divider -->
             <div class="notif-header-divider"></div>
 
-            <!-- Filter Tabs -->
-            <div class="notif-tabs" id="notifTabs">
-                <button class="notif-tab active" data-filter="all" type="button">Semua</button>
-                <button class="notif-tab" data-filter="warning" type="button">Peringatan</button>
-                <button class="notif-tab" data-filter="normal" type="button">Normal</button>
+            <div class="notif-toolbar" id="notifToolbar" hidden>
+                <div class="notif-tabs" id="notifTabs" role="tablist" aria-label="Filter notifikasi">
+                    <button class="notif-tab active" data-filter="all" type="button" role="tab" aria-selected="true">Semua</button>
+                    <button class="notif-tab" data-filter="warning" type="button" role="tab" aria-selected="false">Peringatan</button>
+                    <button class="notif-tab" data-filter="normal" type="button" role="tab" aria-selected="false">Normal</button>
+                </div>
+                <button class="notif-btn-clear" id="notifBtnClearAll" type="button" title="Hapus Semua Notifikasi"
+                    aria-label="Hapus Semua Notifikasi" disabled>Hapus Semua</button>
             </div>
 
-            <!-- Notification List Area (Default: Empty state because no sensor data yet) -->
             <div class="notif-list" id="notifList"></div>
+
+            <div class="notif-footer">
+                <button class="notif-btn-view-all" id="notifBtnViewAll" type="button">Lihat Semua Notifikasi</button>
+            </div>
         </div>
-    </div>
     </div>
 
 
     <script src="https://unpkg.com/aos@2.3.4/dist/aos.js"></script>
+    <script src="js/api-config.js"></script>
     <script src="js/viewer.js"></script>
     <script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
     <script src="js/mqtt-client.js"></script>

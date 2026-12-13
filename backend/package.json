@@ -1,0 +1,16 @@
+{
+  "name": "tefa-iot-backend",
+  "version": "1.0.0",
+  "description": "TeFa Smart Greenhouse & AWS IoT — PostgreSQL REST API & MQTT-to-PostgreSQL Logger",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mqtt": "^5.10.3",
+    "pg": "^8.13.3"
+  }
+}

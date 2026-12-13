@@ -9,6 +9,46 @@
         statusTopic: 'tefa/hidroponik/status'
     };
 
+    var POSTGRES_API_CONFIG = {
+        baseUrl: ''
+    };
+
+    function normalizeApiBaseUrl(input) {
+        var raw = String(input || '').trim();
+        if (!raw) return '';
+        raw = raw.replace(/\/+$/, '');
+        if (!/^https?:\/\//i.test(raw) && raw.indexOf('/') !== 0) {
+            raw = 'https://' + raw;
+        }
+        if (!/\/api$/i.test(raw)) {
+            raw += '/api';
+        }
+        return raw;
+    }
+
+    function resolveApiBaseUrl() {
+        try {
+            var saved = JSON.parse(localStorage.getItem('tefa_dashboard_settings') || '{}');
+            if (saved && saved.apiBaseUrl && String(saved.apiBaseUrl).trim()) {
+                return normalizeApiBaseUrl(saved.apiBaseUrl);
+            }
+        } catch (e) { }
+
+        if (typeof window !== 'undefined' && window.TEFA_API_BASE_URL && String(window.TEFA_API_BASE_URL).trim()) {
+            return normalizeApiBaseUrl(window.TEFA_API_BASE_URL);
+        }
+
+        if (typeof window !== 'undefined' && window.location && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+            return window.location.origin.replace(/\/+$/, '') + '/api';
+        }
+
+        return '';
+    }
+
+    function loadSavedApiConfig() {
+        POSTGRES_API_CONFIG.baseUrl = resolveApiBaseUrl();
+    }
+
     function escapeHtml(str) {
         return String(str == null ? '' : str)
             .replace(/&/g, '&amp;')
@@ -1930,10 +1970,182 @@
         }
     }
 
+    function parseDbNumber(v) {
+        if (v === undefined || v === null || v === '') return null;
+        var n = Number(v);
+        return isNaN(n) ? null : n;
+    }
+
+    function fetchHistoryFromPostgres() {
+        loadSavedApiConfig();
+        var baseUrl = POSTGRES_API_CONFIG.baseUrl;
+        if (!baseUrl || typeof fetch !== 'function') return;
+
+        var url = baseUrl + '/history?sensorLimit=600&awsLimit=500';
+        console.log('[TeFa PostgreSQL API] Memuat riwayat dari ' + url + '...');
+
+        fetch(url, {
+            method: 'GET',
+            headers: { 'Accept': 'application/json' },
+            cache: 'no-store'
+        })
+            .then(function (res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
+            .then(function (data) {
+                if (!data || !data.ok) return;
+
+                var sensors = Array.isArray(data.sensors) ? data.sensors : [];
+                var awsRows = Array.isArray(data.aws) ? data.aws : [];
+                var thr = getThresholds();
+
+                // Sinkronkan control_config dari PostgreSQL jika ada
+                if (data.settings && data.settings.control_config) {
+                    applyControlSettingsFromMqtt(data.settings.control_config);
+                    thr = getThresholds();
+                }
+
+                if (sensors.length > 0) {
+                    // API mengembalikan terbaru dulu (ORDER BY id DESC), balik jadi kronologis untuk grafik
+                    var chronological = sensors.slice().reverse();
+                    var dbLog = [];
+                    chronological.forEach(function (r) {
+                        var d = r.waktu ? new Date(r.waktu) : new Date();
+                        var ts = isNaN(d.getTime()) ? Date.now() : d.getTime();
+                        dbLog.push({
+                            ts: ts,
+                            time: formatDisplayTimeWithDate(new Date(ts).toISOString()),
+                            ph: parseDbNumber(r.ph),
+                            ec: parseDbNumber(r.ec),
+                            waterTemp: parseDbNumber(r.suhu_air),
+                            light: parseDbNumber(r.cahaya),
+                            airHum: parseDbNumber(r.kelembapan),
+                            airTemp: null,
+                            statusBool: typeof r.status === 'boolean' ? r.status : null
+                        });
+                    });
+
+                    // Gabungkan data PostgreSQL dengan data lokal yang lebih baru (jika ada)
+                    var latestDbTs = dbLog.length ? dbLog[dbLog.length - 1].ts : 0;
+                    var newerLocal = telemetryLog.filter(function (pt) { return pt && pt.ts > latestDbTs + 1000; });
+                    telemetryLog = dbLog.concat(newerLocal).slice(-600);
+
+                    // Isi buffer mini bars dari 20 data terakhir
+                    telemetryHistory = telemetryLog.slice(-20).map(function (pt) {
+                        return {
+                            airTemp: pt.airTemp,
+                            light: pt.light
+                        };
+                    });
+
+                    saveTelemetryLog();
+
+                    // Perbarui tabel riwayat sensor (#hist)
+                    if (typeof window.setSensorHistoryData === 'function') {
+                        var tableRows = sensors.slice(0, 200).map(function (r) {
+                            var phVal = parseDbNumber(r.ph);
+                            var ecVal = parseDbNumber(r.ec);
+                            var wtVal = parseDbNumber(r.suhu_air);
+                            var lxVal = parseDbNumber(r.cahaya);
+                            var humVal = parseDbNumber(r.kelembapan);
+                            var isWarn = typeof r.status === 'boolean'
+                                ? !r.status
+                                : ((phVal !== null && (phVal < thr.phMin || phVal > thr.phMax)) ||
+                                    (ecVal !== null && (ecVal < thr.ecMin || ecVal > thr.ecMax)) ||
+                                    (wtVal !== null && (wtVal < thr.tempMin || wtVal > thr.tempMax)) ||
+                                    (humVal !== null && (humVal < thr.humMin || humVal > thr.humMax)));
+                            return {
+                                time: formatDisplayTimeWithDate(r.waktu),
+                                ph: phVal !== null ? phVal.toFixed(2) : 'N/A',
+                                ppm: ecVal !== null ? (ecVal.toFixed(2) + ' mS/cm') : 'N/A',
+                                temp: wtVal !== null ? wtVal.toFixed(1) : 'N/A',
+                                light: lxVal !== null ? lxVal.toFixed(1) : 'N/A',
+                                hum: humVal !== null ? (humVal.toFixed(1) + '%') : 'N/A',
+                                status: isWarn ? 'Warning' : 'Normal'
+                            };
+                        });
+                        window.setSensorHistoryData(tableRows);
+                    }
+
+                    // Perbarui notifikasi riwayat
+                    if (typeof window.setSensorNotifications === 'function') {
+                        var notifs = sensors.slice(0, 50).map(function (r) {
+                            var d = r.waktu ? new Date(r.waktu) : new Date();
+                            var ts = isNaN(d.getTime()) ? Date.now() : d.getTime();
+                            var phVal = parseDbNumber(r.ph);
+                            var ecVal = parseDbNumber(r.ec);
+                            var wtVal = parseDbNumber(r.suhu_air);
+                            var humVal = parseDbNumber(r.kelembapan);
+                            var forceWarn = typeof r.status === 'boolean' ? !r.status : false;
+                            return buildSensorNotificationItem(
+                                phVal, ecVal, wtVal, humVal, thr,
+                                formatDisplayTimeWithDate(r.waktu) + ' WIB',
+                                forceWarn,
+                                ts
+                            );
+                        });
+                        window.setSensorNotifications(notifs);
+                    }
+
+                    renderTelemetryChart();
+                }
+
+                if (awsRows.length > 0) {
+                    var chronoAws = awsRows.slice().reverse();
+                    awsLog = chronoAws.map(function (r) {
+                        var d = r.waktu ? new Date(r.waktu) : new Date();
+                        var ts = isNaN(d.getTime()) ? Date.now() : d.getTime();
+                        var rad = parseDbNumber(r.radiasi);
+                        return {
+                            ts: ts,
+                            time: formatDisplayTimeWithDate(new Date(ts).toISOString()),
+                            airTemp: parseDbNumber(r.temperatur),
+                            airHum: parseDbNumber(r.kelembapan),
+                            radiasi: rad,
+                            light: rad !== null ? (rad / 0.0079) : null
+                        };
+                    }).slice(-600);
+                    saveTelemetryLog();
+                    syncAwsHistoryTables(true);
+                }
+
+                console.log('[TeFa PostgreSQL API] Riwayat sinkron (' + sensors.length + ' sensor, ' + awsRows.length + ' AWS).');
+            })
+            .catch(function (err) {
+                console.warn('[TeFa PostgreSQL API] Belum dapat terhubung ke ' + baseUrl + ' (mode cache/MQTT lokal aktif):', err && err.message ? err.message : err);
+            });
+    }
+
+    window.refreshPostgresHistory = fetchHistoryFromPostgres;
+
+    window.updatePostgresApiConfig = function (apiBaseUrl) {
+        POSTGRES_API_CONFIG.baseUrl = normalizeApiBaseUrl(apiBaseUrl) || resolveApiBaseUrl();
+        fetchHistoryFromPostgres();
+    };
+
+    window.syncSettingsToPostgres = function (settingsObj) {
+        loadSavedApiConfig();
+        var baseUrl = POSTGRES_API_CONFIG.baseUrl;
+        if (!baseUrl || typeof fetch !== 'function' || !settingsObj) return;
+        try {
+            var safeCopy = Object.assign({}, settingsObj);
+            // Jangan kirim API Key AI pribadi ke database bersama
+            delete safeCopy.apiKey;
+            fetch(baseUrl + '/settings/dashboard_settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(safeCopy)
+            }).catch(function () { });
+        } catch (e) { }
+    };
+
     function init() {
+        loadSavedApiConfig();
         loadSavedMqttConfig();
         initChartControls();
         hydrateLocalHistoryTables();
+        fetchHistoryFromPostgres();
         // Watchdog ESP32: tandai tidak merespons jika telemetri berhenti melewati 3x interval (min 3 menit)
         setInterval(function () {
             if (!lastTelemetryAt) return;
@@ -1945,15 +2157,20 @@
         initMqttClient();
 
         window.addEventListener('storage', function (e) {
-            if (e.key === 'tefa_dashboard_settings' && typeof window.updateMqttConnectionConfig === 'function') {
+            if (e.key === 'tefa_dashboard_settings') {
                 try {
                     var updated = JSON.parse(e.newValue || '{}');
-                    window.updateMqttConnectionConfig({
-                        brokerUrl: updated.mqttBroker,
-                        topic: updated.mqttTopicSub,
-                        publishTopic: updated.mqttTopicPub,
-                        statusTopic: updated.mqttTopicStatus
-                    });
+                    if (typeof window.updateMqttConnectionConfig === 'function') {
+                        window.updateMqttConnectionConfig({
+                            brokerUrl: updated.mqttBroker,
+                            topic: updated.mqttTopicSub,
+                            publishTopic: updated.mqttTopicPub,
+                            statusTopic: updated.mqttTopicStatus
+                        });
+                    }
+                    if (typeof window.updatePostgresApiConfig === 'function') {
+                        window.updatePostgresApiConfig(updated.apiBaseUrl);
+                    }
                 } catch (err) { }
             }
         });

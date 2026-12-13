@@ -42,6 +42,17 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x APKAndro/gradlew
 
+      - name: Inject PostgreSQL API URL into APK assets (if configured)
+        env:
+          API_URL: ${{ vars.TEFA_API_BASE_URL || secrets.TEFA_API_BASE_URL }}
+        run: |
+          if [[ -n "${API_URL}" ]]; then
+            echo "Menyuntikkan TEFA_API_BASE_URL=${API_URL} ke APK assets..."
+            printf "window.TEFA_API_BASE_URL = '%s';\n" "${API_URL}" > APKAndro/app/src/main/assets/www/js/api-config.js
+          else
+            echo "TEFA_API_BASE_URL belum disetel di GitHub Variables/Secrets — memakai default api-config.js."
+          fi
+
       - name: Determine version and release tag
         id: meta
         run: |

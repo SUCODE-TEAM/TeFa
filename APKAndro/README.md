@@ -21,8 +21,9 @@ Proyek ini adalah konversi **100% Kotlin Native Android** dari aplikasi web **Te
      - Publish Control: `tefa/hidroponik/control`
    - Mendukung payload JSON standar array (`sensors[]`), legacy ID (`001pH`, `002EC`, dll.), maupun payload JSON flat (MQTTX).
 
-3. **Sinkronisasi Supabase REST (`SupabaseClient.kt`):**
-   - Memuat riwayat tabel `DataSensor` dan `DataAWS`, mengisi tabel riwayat, notifikasi peringatan, grafik multi-rentang (`1J`, `24J`, `7H`, `30H`), serta menyimpan pembacaan live.
+3. **Sinkronisasi PostgreSQL REST API (Proxmox):**
+   - Memuat riwayat tabel `data_sensor` dan `data_aws` melalui REST API backend (`GET /api/history`), mengisi tabel riwayat, notifikasi peringatan, grafik multi-rentang (`1J`, `24J`, `7H`, `30H`), serta autentikasi admin melalui tabel `users` (`POST /api/auth/login`).
+   - Data sensor live dicatat otomatis ke PostgreSQL oleh service pencatat MQTT → PostgreSQL di server (`backend/server.js`).
 
 4. **Custom Native Canvas Views:**
    - `WaterTempDonutView`: Grafik donat suhu air tangki nutrisi (`Min / Status / Max`).
@@ -53,8 +54,7 @@ APKAndro/
         │   │   ├── model/Models.kt
         │   │   ├── network/
         │   │   │   ├── AiAssistantClient.kt
-        │   │   │   ├── MqttClientManager.kt
-        │   │   │   └── SupabaseClient.kt
+        │   │   │   └── MqttClientManager.kt
         │   │   └── ui/
         │   │       ├── LoginActivity.kt
         │   │       ├── MainActivity.kt
