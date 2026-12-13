@@ -1,14 +1,45 @@
 (function () {
-    // Live clock for Date & Time card
+    function escapeHtmlCell(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function csvEscape(val) {
+        return '"' + String(val == null ? '' : val).replace(/"/g, '""') + '"';
+    }
+
+    // Live clock for Date & Time card (selalu zona waktu WIB / Asia/Jakarta)
     var dateEl = document.getElementById('date');
     function updateClock() {
         if (!dateEl) return;
         var now = new Date();
+        try {
+            var fmt = new Intl.DateTimeFormat('id-ID', {
+                timeZone: 'Asia/Jakarta',
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false
+            });
+            var parts = {};
+            fmt.formatToParts(now).forEach(function (pt) { parts[pt.type] = pt.value; });
+            if (parts.weekday && parts.day && parts.month && parts.year && parts.hour && parts.minute) {
+                dateEl.textContent = parts.weekday + ', ' + parts.day + ' ' + parts.month + ' ' + parts.year + ' · ' + parts.hour + ':' + parts.minute + ' WIB';
+                return;
+            }
+        } catch (e) { }
+        var wib = new Date(now.getTime() + (now.getTimezoneOffset() + 420) * 60000);
         var days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
         var months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
         var p = function (n) { return String(n).padStart(2, '0'); };
-        var str = days[now.getDay()] + ', ' + now.getDate() + ' ' + months[now.getMonth()] + ' ' + now.getFullYear() + ' · ' + p(now.getHours()) + ':' + p(now.getMinutes()) + ' WIB';
-        dateEl.textContent = str;
+        dateEl.textContent = days[wib.getDay()] + ', ' + wib.getDate() + ' ' + months[wib.getMonth()] + ' ' + wib.getFullYear() + ' · ' + p(wib.getHours()) + ':' + p(wib.getMinutes()) + ' WIB';
     }
     updateClock();
     setInterval(updateClock, 30000);
@@ -36,26 +67,6 @@
             });
         }
     });
-
-    // CSV Download button (alerts if no data)
-    var csvBtn = document.getElementById('csv');
-    if (csvBtn) {
-        csvBtn.addEventListener('click', function () {
-            var rows = [].map.call(document.querySelectorAll('#hist tr'), function (r) {
-                return [].map.call(r.children, function (c) { return '"' + c.textContent.trim() + '"'; }).join(String.fromCharCode(10));
-            }).join(String.fromCharCode(10));
-
-            var isEmpty = document.querySelector('#hist .empty-table-cell') !== null;
-            if (isEmpty) {
-                alert('Peringatan: Sensor sedang terputus (N/A). Belum ada data pengukuran yang dapat diekspor.');
-                return;
-            }
-            var a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([rows], { type: 'text/csv' }));
-            a.download = 'sensor-data.csv';
-            a.click();
-        });
-    }
 
     // Unified Navigation Scrollspy & Sliding Indicator
     var navContainer = document.getElementById('navLinksContainer');
@@ -293,169 +304,6 @@
                 if (window.AOS) window.AOS.refresh();
             });
         }
-    }
-
-    // Setting Modal Logic (Setting.svg)
-    function initSettingModal() {
-        var gearBtn = document.querySelector('.gear');
-        var backdrop = document.getElementById('settingModalBackdrop');
-        var modal = document.getElementById('settingModal');
-        var closeBtn = document.getElementById('settingBtnClose');
-        var resetBtn = document.getElementById('setBtnReset');
-        var saveBtn = document.getElementById('setBtnSave');
-
-        if (!gearBtn || !backdrop) return;
-
-        var defaultSettings = {
-            phMin: '5.5', phMax: '6.5',
-            ecMin: '1.0', ecMax: '2.5',
-            tempMin: '20', tempMax: '30',
-            humMin: '50', humMax: '85',
-            interval: '3',
-            aiProvider: 'gemini',
-            apiKey: ''
-        };
-
-        function normalizeEcThresholdValue(raw, fallback) {
-            var num = parseFloat(String(raw || '').replace(',', '.'));
-            if (isNaN(num) || num < 0 || num > 20) return fallback;
-            return String(raw).trim();
-        }
-
-        function loadSettings() {
-            try {
-                var saved = JSON.parse(localStorage.getItem('tefa_dashboard_settings') || '{}');
-                if (document.getElementById('set_ph_min')) document.getElementById('set_ph_min').value = saved.phMin || defaultSettings.phMin;
-                if (document.getElementById('set_ph_max')) document.getElementById('set_ph_max').value = saved.phMax || defaultSettings.phMax;
-                if (document.getElementById('set_ec_min')) document.getElementById('set_ec_min').value = normalizeEcThresholdValue(saved.ecMin || saved.tdsMin, defaultSettings.ecMin);
-                if (document.getElementById('set_ec_max')) document.getElementById('set_ec_max').value = normalizeEcThresholdValue(saved.ecMax || saved.tdsMax, defaultSettings.ecMax);
-                if (document.getElementById('set_temp_min')) document.getElementById('set_temp_min').value = saved.tempMin || defaultSettings.tempMin;
-                if (document.getElementById('set_temp_max')) document.getElementById('set_temp_max').value = saved.tempMax || defaultSettings.tempMax;
-                if (document.getElementById('set_hum_min')) document.getElementById('set_hum_min').value = saved.humMin || defaultSettings.humMin;
-                if (document.getElementById('set_hum_max')) document.getElementById('set_hum_max').value = saved.humMax || defaultSettings.humMax;
-                if (document.getElementById('set_telemetry_interval')) document.getElementById('set_telemetry_interval').value = saved.interval || defaultSettings.interval;
-                if (document.getElementById('set_ai_provider')) document.getElementById('set_ai_provider').value = saved.aiProvider || defaultSettings.aiProvider;
-                if (document.getElementById('set_ai_api_key')) document.getElementById('set_ai_api_key').value = saved.apiKey || defaultSettings.apiKey;
-            } catch (e) {
-                console.error('Failed to load settings:', e);
-            }
-        }
-
-        function openModal() {
-            // Tutup modal lain agar tidak saling menumpuk
-            var aiPopup = document.getElementById('aiChatPopup');
-            var aiBtn = document.getElementById('aiAssistantBtn');
-            if (aiPopup && aiPopup.classList.contains('open')) {
-                aiPopup.classList.remove('open');
-                aiPopup.classList.remove('closing');
-                if (aiBtn) aiBtn.classList.remove('hidden');
-            }
-            var notifBackdrop = document.getElementById('notifModalBackdrop');
-            var notifBtn = document.getElementById('notifBtn');
-            if (notifBackdrop && notifBackdrop.classList.contains('open')) {
-                notifBackdrop.classList.remove('open');
-                notifBackdrop.classList.remove('closing');
-                if (notifBtn) notifBtn.classList.remove('hidden');
-            }
-            loadSettings();
-            var rect = gearBtn.getBoundingClientRect();
-            var top = Math.max(12, rect.top);
-            var right = Math.max(12, window.innerWidth - rect.right);
-            if (window.innerWidth - right < 590) {
-                right = Math.min(right, window.innerWidth - 600);
-                if (right < 16) right = 16;
-            }
-            modal.style.top = top + 'px';
-            modal.style.right = right + 'px';
-            gearBtn.classList.add('hidden');
-            backdrop.classList.remove('closing');
-            backdrop.classList.add('open');
-        }
-
-        function closeModal() {
-            if (!backdrop.classList.contains('open')) return;
-            backdrop.classList.add('closing');
-            setTimeout(function () {
-                backdrop.classList.remove('open');
-                backdrop.classList.remove('closing');
-                gearBtn.classList.remove('hidden');
-            }, 220);
-        }
-
-        gearBtn.style.cursor = 'pointer';
-        gearBtn.title = 'Pengaturan Dashboard';
-        gearBtn.addEventListener('click', function (e) {
-            e.stopPropagation();
-            openModal();
-        });
-
-        window.addEventListener('tefa:control-settings-sync', function () {
-            loadSettings();
-        });
-
-        if (closeBtn) {
-            closeBtn.addEventListener('click', function (e) {
-                e.stopPropagation();
-                closeModal();
-            });
-        }
-
-        backdrop.addEventListener('click', function (e) {
-            if (e.target === backdrop) {
-                closeModal();
-            }
-        });
-
-        if (resetBtn) {
-            resetBtn.addEventListener('click', function () {
-                document.getElementById('set_ph_min').value = defaultSettings.phMin;
-                document.getElementById('set_ph_max').value = defaultSettings.phMax;
-                if (document.getElementById('set_ec_min')) document.getElementById('set_ec_min').value = defaultSettings.ecMin;
-                if (document.getElementById('set_ec_max')) document.getElementById('set_ec_max').value = defaultSettings.ecMax;
-                document.getElementById('set_temp_min').value = defaultSettings.tempMin;
-                document.getElementById('set_temp_max').value = defaultSettings.tempMax;
-                document.getElementById('set_hum_min').value = defaultSettings.humMin;
-                document.getElementById('set_hum_max').value = defaultSettings.humMax;
-                if (document.getElementById('set_telemetry_interval')) document.getElementById('set_telemetry_interval').value = defaultSettings.interval;
-                if (document.getElementById('set_ai_provider')) document.getElementById('set_ai_provider').value = defaultSettings.aiProvider;
-                if (document.getElementById('set_ai_api_key')) document.getElementById('set_ai_api_key').value = defaultSettings.apiKey;
-                localStorage.removeItem('tefa_dashboard_settings');
-            });
-        }
-
-        if (saveBtn) {
-            saveBtn.addEventListener('click', function () {
-                var newSettings = {
-                    phMin: document.getElementById('set_ph_min').value.trim(),
-                    phMax: document.getElementById('set_ph_max').value.trim(),
-                    ecMin: document.getElementById('set_ec_min') ? document.getElementById('set_ec_min').value.trim() : defaultSettings.ecMin,
-                    ecMax: document.getElementById('set_ec_max') ? document.getElementById('set_ec_max').value.trim() : defaultSettings.ecMax,
-                    tempMin: document.getElementById('set_temp_min').value.trim(),
-                    tempMax: document.getElementById('set_temp_max').value.trim(),
-                    humMin: document.getElementById('set_hum_min').value.trim(),
-                    humMax: document.getElementById('set_hum_max').value.trim(),
-                    interval: document.getElementById('set_telemetry_interval') ? document.getElementById('set_telemetry_interval').value : defaultSettings.interval,
-                    aiProvider: document.getElementById('set_ai_provider') ? document.getElementById('set_ai_provider').value : defaultSettings.aiProvider,
-                    apiKey: document.getElementById('set_ai_api_key') ? document.getElementById('set_ai_api_key').value.trim() : defaultSettings.apiKey
-                };
-                localStorage.setItem('tefa_dashboard_settings', JSON.stringify(newSettings));
-
-                var originalText = saveBtn.textContent;
-                saveBtn.textContent = 'SAVED ✓';
-                saveBtn.style.background = '#1B4332';
-                setTimeout(function () {
-                    saveBtn.textContent = originalText;
-                    saveBtn.style.background = '#0D2818';
-                    closeModal();
-                }, 500);
-            });
-        }
-
-        document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape' && backdrop.classList.contains('open')) {
-                closeModal();
-            }
-        });
     }
 
     function initAIAssistant() {
@@ -1923,19 +1771,19 @@
             if (startEl) startEl.textContent = total > 0 ? (startIndex + 1) : 0;
             if (endEl) endEl.textContent = endIndex;
 
-            // Render sliced rows
+            // Render sliced rows (XSS-safe)
             var slice = sensorHistoryData.slice(startIndex, endIndex);
             var html = '';
             slice.forEach(function (r) {
-                var isWarn = r.status.toLowerCase() === 'warning';
+                var isWarn = String(r.status || '').toLowerCase() === 'warning';
                 html += '<tr>' +
-                    '<td>' + r.time + '</td>' +
-                    '<td>' + r.ph + '</td>' +
-                    '<td>' + r.ppm + '</td>' +
-                    '<td>' + r.temp + '</td>' +
-                    '<td>' + r.light + '</td>' +
-                    '<td>' + r.hum + '</td>' +
-                    '<td class="st' + (isWarn ? ' warn' : '') + '">' + r.status + '</td>' +
+                    '<td>' + escapeHtmlCell(r.time) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.ph) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.ppm) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.temp) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.light) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.hum) + '</td>' +
+                    '<td class="st' + (isWarn ? ' warn' : '') + '">' + escapeHtmlCell(r.status) + '</td>' +
                     '</tr>';
             });
             tableBody.innerHTML = html;
@@ -1973,13 +1821,13 @@
                 var csvContent = [headers.join(',')];
                 sensorHistoryData.forEach(function (row) {
                     var line = [
-                        '"' + row.time + '"',
-                        '"' + row.ph + '"',
-                        '"' + row.ppm + '"',
-                        '"' + row.temp + '"',
-                        '"' + row.light + '"',
-                        '"' + row.hum + '"',
-                        '"' + row.status + '"'
+                        csvEscape(row.time),
+                        csvEscape(row.ph),
+                        csvEscape(row.ppm),
+                        csvEscape(row.temp),
+                        csvEscape(row.light),
+                        csvEscape(row.hum),
+                        csvEscape(row.status)
                     ].join(',');
                     csvContent.push(line);
                 });
@@ -2064,15 +1912,15 @@
             if (startEl) startEl.textContent = startIndex + 1;
             if (endEl) endEl.textContent = endIndex;
 
-            // Render sliced rows
+            // Render sliced rows (XSS-safe)
             var slice = dataList.slice(startIndex, endIndex);
             var html = '';
             slice.forEach(function (r) {
                 html += '<tr>' +
-                    '<td>' + r.time + '</td>' +
-                    '<td>' + r.temp + '</td>' +
-                    '<td>' + r.hum + '</td>' +
-                    '<td>' + r.solar + '</td>' +
+                    '<td>' + escapeHtmlCell(r.time) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.temp) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.hum) + '</td>' +
+                    '<td>' + escapeHtmlCell(r.solar) + '</td>' +
                     '</tr>';
             });
             tableBody.innerHTML = html;
@@ -2129,28 +1977,22 @@
     }
 
 
-    // Notification Modal Logic (notifikasi.svg)
+    // Notification Modal Logic (Clean Minimalist Feed)
     function initNotificationModal() {
         var notifBtn = document.getElementById('notifBtn');
         var backdrop = document.getElementById('notifModalBackdrop');
         var closeBtn = document.getElementById('notifBtnClose');
         var clearAllBtn = document.getElementById('notifBtnClearAll');
-        var testNotifBtn = document.getElementById('notifBtnTest');
-        var testNotifLabel = testNotifBtn ? testNotifBtn.querySelector('.notif-btn-test-label') : null;
+        var viewAllBtn = document.getElementById('notifBtnViewAll');
+        var toolbar = document.getElementById('notifToolbar');
         var tabBtns = document.querySelectorAll('#notifTabs .notif-tab');
         var listContainer = document.getElementById('notifList');
 
         if (!notifBtn || !backdrop) return;
 
-        // Jika berjalan di dalam APK Android (AndroidBridge terdeteksi), hapus tombol Test Notif
         var isRunningInApk = !!(window.AndroidBridge);
-        if (isRunningInApk && testNotifBtn) {
-            testNotifBtn.remove();
-            testNotifBtn = null;
-            testNotifLabel = null;
-        }
-
         var webAudioCtx = null;
+
         function playNotificationChime() {
             try {
                 var AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -2160,30 +2002,76 @@
                     webAudioCtx.resume();
                 }
                 var now = webAudioCtx.currentTime;
-                // Nada 1: D5 (587.33 Hz)
                 var osc1 = webAudioCtx.createOscillator();
                 var gain1 = webAudioCtx.createGain();
                 osc1.type = 'sine';
                 osc1.frequency.setValueAtTime(587.33, now);
-                gain1.gain.setValueAtTime(0.12, now);
+                gain1.gain.setValueAtTime(0.10, now);
                 gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
                 osc1.connect(gain1);
                 gain1.connect(webAudioCtx.destination);
                 osc1.start(now);
                 osc1.stop(now + 0.16);
 
-                // Nada 2: A5 (880 Hz)
                 var osc2 = webAudioCtx.createOscillator();
                 var gain2 = webAudioCtx.createGain();
                 osc2.type = 'sine';
                 osc2.frequency.setValueAtTime(880, now + 0.12);
-                gain2.gain.setValueAtTime(0.14, now + 0.12);
-                gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+                gain2.gain.setValueAtTime(0.11, now + 0.12);
+                gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
                 osc2.connect(gain2);
                 gain2.connect(webAudioCtx.destination);
                 osc2.start(now + 0.12);
-                osc2.stop(now + 0.38);
+                osc2.stop(now + 0.36);
             } catch (err) { }
+        }
+
+        function getSensorIconSvg(item) {
+            var ctx = ((item.tag || '') + ' ' + (item.title || '') + ' ' + (item.desc || '')).toLowerCase();
+            if (ctx.indexOf('ph') !== -1) {
+                return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5C12 3.5 6.5 9.6 6.5 14a5.5 5.5 0 0 0 11 0c0-4.4-5.5-10.5-5.5-10.5Z"></path></svg>';
+            }
+            if (ctx.indexOf('ec') !== -1 || ctx.indexOf('nutrisi') !== -1) {
+                return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3.5l2.2-6 3.6 12 2.2-6H21"></path></svg>';
+            }
+            if (ctx.indexOf('suhu') !== -1 || ctx.indexOf('temp') !== -1) {
+                return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 14.5V5a2 2 0 1 0-4 0v9.5a3.5 3.5 0 1 0 4 0Z"></path></svg>';
+            }
+            if (ctx.indexOf('kelembap') !== -1 || ctx.indexOf('rh') !== -1) {
+                return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 16a4 4 0 0 1-.8-7.9A5.5 5.5 0 0 1 17 9.5a3.5 3.5 0 0 1 .5 6.95H7Z"></path></svg>';
+            }
+            if (item.type === 'warning') {
+                return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 6-2.5 8-2.5 8h17S18 14 18 8Z"></path><path d="M10.3 20a2 2 0 0 0 3.4 0"></path></svg>';
+            }
+            return '<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+        }
+
+        function formatRelativeTime(ts, fallbackTime) {
+            if (typeof ts !== 'number' || isNaN(ts) || ts <= 0) return fallbackTime || 'Baru saja';
+            var diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+            if (diffSec < 45) return 'Baru saja';
+            var diffMin = Math.floor(diffSec / 60);
+            if (diffMin < 60) return diffMin + ' mnt lalu';
+            var diffHr = Math.floor(diffMin / 60);
+            if (diffHr < 24) return diffHr + ' jam lalu';
+            var diffDay = Math.floor(diffHr / 24);
+            if (diffDay < 30) return diffDay + ' hari lalu';
+            return fallbackTime || (diffDay + ' hari lalu');
+        }
+
+        function formatNotificationMessageHtml(item) {
+            var isWarn = item.type === 'warning';
+            var cleanTag = String(item.tag || (isWarn ? 'Parameter Sensor' : 'Semua Sensor'))
+                .replace(/^PERINGATAN\s*/i, '')
+                .trim();
+            if (!cleanTag) cleanTag = isWarn ? 'Parameter Sensor' : 'Semua Sensor';
+
+            if (isWarn) {
+                var detailSnippet = item.desc ? String(item.desc).split(' · ')[0] : (item.value || 'Batas aman terlewati');
+                return '<strong class="notif-strong">Sensor ' + escapeHtmlCell(cleanTag) + '</strong> melewati ambang aman: <strong class="notif-strong">' + escapeHtmlCell(detailSnippet) + '</strong>';
+            }
+            var normalTarget = item.value ? String(item.value).split(' · ').slice(0, 2).join(', ') : 'Kondisi Optimal';
+            return '<strong class="notif-strong">' + escapeHtmlCell(cleanTag) + '</strong> stabil pada <strong class="notif-strong">' + escapeHtmlCell(normalTarget) + '</strong>';
         }
 
         function showWebNotificationToast(item) {
@@ -2196,67 +2084,43 @@
                 document.body.appendChild(container);
             }
 
+            var isWarn = item.type === 'warning';
             var toast = document.createElement('div');
-            toast.className = 'web-notif-toast';
+            toast.className = 'web-notif-toast' + (isWarn ? ' is-warning' : ' is-normal');
             toast.setAttribute('role', 'alert');
 
-            var header = document.createElement('div');
-            header.className = 'web-notif-toast-header';
-
-            var badge = document.createElement('span');
-            badge.className = 'web-notif-toast-badge';
-            badge.textContent = item.tag || 'NOTIFIKASI';
-            header.appendChild(badge);
-
-            var time = document.createElement('span');
-            time.className = 'web-notif-toast-time';
-            time.textContent = item.time || '';
-            header.appendChild(time);
-
-            var closeBtn = document.createElement('button');
-            closeBtn.className = 'web-notif-toast-close';
-            closeBtn.type = 'button';
-            closeBtn.setAttribute('aria-label', 'Tutup Notifikasi');
-            closeBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>';
-            header.appendChild(closeBtn);
-
-            toast.appendChild(header);
-
-            var title = document.createElement('h4');
-            title.className = 'web-notif-toast-title';
-            title.textContent = item.title || 'Notifikasi Sensor';
-            toast.appendChild(title);
-
-            if (item.desc) {
-                var desc = document.createElement('p');
-                desc.className = 'web-notif-toast-desc';
-                desc.textContent = item.desc;
-                toast.appendChild(desc);
-            }
-
-            if (item.value) {
-                var val = document.createElement('span');
-                val.className = 'web-notif-toast-val';
-                val.textContent = item.value;
-                toast.appendChild(val);
-            }
-
-            var progress = document.createElement('div');
-            progress.className = 'web-notif-toast-progress';
-            toast.appendChild(progress);
+            toast.innerHTML =
+                '<div class="notif-avatar-wrap">' +
+                    '<div class="notif-avatar">' + getSensorIconSvg(item) + '</div>' +
+                    '<span class="notif-status-dot" aria-hidden="true"></span>' +
+                '</div>' +
+                '<div class="notif-content">' +
+                    '<p class="notif-message">' + formatNotificationMessageHtml(item) + '</p>' +
+                    '<div class="notif-meta-row">' +
+                        '<span>' + escapeHtmlCell(isWarn ? 'Peringatan' : 'Telemetri') + '</span>' +
+                        '<span class="notif-meta-dot" aria-hidden="true">·</span>' +
+                        '<span>' + escapeHtmlCell(formatRelativeTime(item.ts, item.time)) + '</span>' +
+                    '</div>' +
+                '</div>' +
+                '<button type="button" class="web-notif-toast-close" aria-label="Tutup Notifikasi">' +
+                    '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>' +
+                '</button>';
 
             function dismissToast() {
                 if (toast.classList.contains('is-hiding')) return;
                 toast.classList.add('is-hiding');
                 setTimeout(function () {
                     if (toast.parentNode) toast.parentNode.removeChild(toast);
-                }, 260);
+                }, 220);
             }
 
-            closeBtn.addEventListener('click', function (e) {
-                e.stopPropagation();
-                dismissToast();
-            });
+            var tClose = toast.querySelector('.web-notif-toast-close');
+            if (tClose) {
+                tClose.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    dismissToast();
+                });
+            }
 
             toast.addEventListener('click', function () {
                 dismissToast();
@@ -2264,63 +2128,17 @@
             });
 
             container.appendChild(toast);
-            setTimeout(dismissToast, 6000);
+            setTimeout(dismissToast, 5500);
         }
 
         var NOTIF_DELETED_IDS_KEY = 'tefa_notif_deleted_ids';
         var NOTIF_CLEARED_AT_KEY = 'tefa_notif_cleared_at';
 
         var currentFilter = 'all';
-        var currentNotifPage = 1;
-        var notifsPerPage = 3;
+        var isExpandedAll = false;
+        var COMPACT_LIMIT = 4;
         var notifications = [];
         var unreadCount = 0;
-        var isTestCountdownActive = false;
-
-        function formatNowWibTime() {
-            var d = new Date();
-            try {
-                var parts = new Intl.DateTimeFormat('en-GB', {
-                    timeZone: 'Asia/Jakarta',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                    hour12: false
-                }).formatToParts(d);
-                var map = {};
-                parts.forEach(function (p) { map[p.type] = p.value; });
-                if (map.hour && map.minute && map.second) {
-                    return map.hour + ':' + map.minute + ':' + map.second + ' WIB';
-                }
-            } catch (e) { }
-            var hh = String(d.getHours()).padStart(2, '0');
-            var mm = String(d.getMinutes()).padStart(2, '0');
-            var ss = String(d.getSeconds()).padStart(2, '0');
-            return hh + ':' + mm + ':' + ss + ' WIB';
-        }
-
-        var dummyInitialNotifs = [
-            {
-                id: 'dummy-sensor-warning-tefa',
-                ts: Date.now() - 1000 * 60 * 3,
-                type: 'warning',
-                tag: 'Suhu Tandon',
-                time: formatNowWibTime(),
-                title: 'Suhu Air Melebihi Batas Ideal',
-                desc: 'Suhu tandon nutrisi terdeteksi 29.4°C (batas normal 20.0°C – 28.0°C). Sirkulasi nutrisi disarankan aktif.',
-                value: 'Suhu Air: 29.4°C · pH: 6.20 · EC: 1.65 mS/cm'
-            },
-            {
-                id: 'dummy-sensor-normal-tefa',
-                ts: Date.now() - 1000 * 60 * 12,
-                type: 'normal',
-                tag: 'Kondisi Ideal',
-                time: formatNowWibTime(),
-                title: 'Semua Parameter Sensor Normal',
-                desc: 'Tingkat keasaman dan kepekatan larutan nutrisi hidroponik berada dalam rentang ideal.',
-                value: 'pH: 6.15 · EC: 1.45 mS/cm · Suhu: 24.5°C'
-            }
-        ];
 
         function getNotifClearedAt() {
             try {
@@ -2380,19 +2198,23 @@
             return item;
         }
 
-        function updateClearAllBtnState() {
+        function updateControlsState() {
             if (clearAllBtn) {
                 clearAllBtn.disabled = notifications.length === 0;
             }
+            if (toolbar) {
+                toolbar.hidden = !isExpandedAll;
+            }
+            if (viewAllBtn) {
+                if (isExpandedAll) {
+                    viewAllBtn.textContent = 'Tampilkan Ringkas';
+                } else {
+                    viewAllBtn.textContent = notifications.length > COMPACT_LIMIT
+                        ? ('Lihat Semua Notifikasi (' + notifications.length + ')')
+                        : 'Lihat Semua Notifikasi';
+                }
+            }
         }
-
-        var deletedSet = getDeletedNotifSet();
-        var activeDummies = dummyInitialNotifs.filter(function (n) { return !deletedSet[n.id]; });
-        if (activeDummies.length === 0) {
-            activeDummies = dummyInitialNotifs.slice();
-        }
-        notifications = activeDummies;
-        unreadCount = notifications.filter(function (n) { return n.type === 'warning'; }).length;
 
         var badgeEl = notifBtn.querySelector('.notif-badge');
         if (!badgeEl) {
@@ -2415,7 +2237,6 @@
         function openModal() {
             unreadCount = 0;
             updateBadge();
-            // Tutup modal lain agar tidak saling menumpuk
             var setBackdrop = document.getElementById('settingModalBackdrop');
             var gearBtn = document.querySelector('.gear');
             if (setBackdrop && setBackdrop.classList.contains('open')) {
@@ -2434,9 +2255,8 @@
             var rect = notifBtn.getBoundingClientRect();
             var top = Math.max(12, rect.top);
             var right = Math.max(12, window.innerWidth - rect.right);
-            if (window.innerWidth - right < 510) {
-                right = Math.min(right, window.innerWidth - 520);
-                if (right < 16) right = 16;
+            if (window.innerWidth - right < 440) {
+                right = Math.max(16, window.innerWidth - 448);
             }
             var modalEl = document.getElementById('notifModal');
             if (modalEl) {
@@ -2446,6 +2266,7 @@
             notifBtn.classList.add('hidden');
             backdrop.classList.remove('closing');
             backdrop.classList.add('open');
+            if (closeBtn) closeBtn.focus();
         }
 
         function closeModal() {
@@ -2455,7 +2276,8 @@
                 backdrop.classList.remove('open');
                 backdrop.classList.remove('closing');
                 notifBtn.classList.remove('hidden');
-            }, 220);
+                notifBtn.focus();
+            }, 200);
         }
 
         notifBtn.addEventListener('click', function (e) {
@@ -2477,6 +2299,22 @@
             });
         }
 
+        if (viewAllBtn) {
+            viewAllBtn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                isExpandedAll = !isExpandedAll;
+                if (!isExpandedAll) {
+                    currentFilter = 'all';
+                    tabBtns.forEach(function (b) {
+                        var isAll = b.getAttribute('data-filter') === 'all';
+                        b.classList.toggle('active', isAll);
+                        b.setAttribute('aria-selected', isAll ? 'true' : 'false');
+                    });
+                }
+                renderList();
+            });
+        }
+
         if (clearAllBtn) {
             clearAllBtn.addEventListener('click', function (e) {
                 e.stopPropagation();
@@ -2487,7 +2325,6 @@
                 } catch (err) { }
                 notifications = [];
                 unreadCount = 0;
-                currentNotifPage = 1;
                 updateBadge();
                 renderList();
                 if (window.AndroidBridge && typeof window.AndroidBridge.clearSystemNotifications === 'function') {
@@ -2495,110 +2332,6 @@
                         window.AndroidBridge.clearSystemNotifications();
                     } catch (err) { }
                 }
-            });
-        }
-
-        if (testNotifBtn) {
-            testNotifBtn.addEventListener('click', function (e) {
-                e.stopPropagation();
-                if (isTestCountdownActive) return;
-
-                isTestCountdownActive = true;
-                var remainingSec = 3;
-                testNotifBtn.disabled = true;
-                testNotifBtn.classList.remove('is-sent');
-                testNotifBtn.classList.add('is-counting');
-                if (testNotifLabel) {
-                    testNotifLabel.textContent = 'Tunggu ' + remainingSec + 'd...';
-                }
-
-                if (typeof window.Notification !== 'undefined' && window.Notification.permission === 'default' && typeof window.Notification.requestPermission === 'function') {
-                    try {
-                        var permPromise = window.Notification.requestPermission();
-                        if (permPromise && typeof permPromise.catch === 'function') {
-                            permPromise.catch(function () { });
-                        }
-                    } catch (err) { }
-                }
-
-                var countdownTimer = setInterval(function () {
-                    remainingSec--;
-                    if (remainingSec > 0 && testNotifLabel) {
-                        testNotifLabel.textContent = 'Tunggu ' + remainingSec + 'd...';
-                    }
-                }, 1000);
-
-                setTimeout(function () {
-                    clearInterval(countdownTimer);
-                    var nowTs = Date.now();
-                    var timeText = formatNowWibTime();
-                    var testItem = {
-                        id: nowTs + '|warning|test-notif',
-                        ts: nowTs,
-                        type: 'warning',
-                        tag: 'Uji Sistem',
-                        time: timeText,
-                        title: 'Test Notifikasi TeFa Greenhouse',
-                        desc: 'Notifikasi uji berhasil dikirim setelah jeda 3 detik.',
-                        value: 'pH: 6.20 · EC: 1.65 mS/cm · Air: 25.4°C'
-                    };
-
-                    notifications.unshift(testItem);
-                    if (notifications.length > 50) notifications.pop();
-                    updateClearAllBtnState();
-
-                    // 1. Putar alert chime audio melodik
-                    playNotificationChime();
-
-                    // 2. Tampilkan floating in-app banner toast di web
-                    showWebNotificationToast(testItem);
-
-                    // 3. Update counter badge & daftar modal
-                    if (!backdrop.classList.contains('open')) {
-                        unreadCount++;
-                        updateBadge();
-                    } else {
-                        if (currentFilter === 'normal') {
-                            currentFilter = 'all';
-                            tabBtns.forEach(function (b) {
-                                b.classList.toggle('active', b.getAttribute('data-filter') === 'all');
-                            });
-                        }
-                        currentNotifPage = 1;
-                        renderList();
-                    }
-
-                    // 4. Kirim desktop notification jika izin tersedia
-                    if (typeof window.Notification !== 'undefined' && window.Notification.permission === 'granted') {
-                        try {
-                            var desktopNotif = new window.Notification(testItem.title, {
-                                body: testItem.desc + '\n' + testItem.value + ' (' + timeText + ')',
-                                icon: 'img/school_logo.png'
-                            });
-                            desktopNotif.onclick = function () {
-                                window.focus();
-                                openModal();
-                            };
-                        } catch (err) { }
-                    }
-
-                    testNotifBtn.classList.remove('is-counting');
-                    testNotifBtn.classList.add('is-sent');
-                    if (testNotifLabel) {
-                        testNotifLabel.textContent = 'Terkirim ✓';
-                    }
-
-                    setTimeout(function () {
-                        if (testNotifBtn) {
-                            testNotifBtn.classList.remove('is-sent');
-                            testNotifBtn.disabled = false;
-                        }
-                        if (testNotifLabel) {
-                            testNotifLabel.textContent = 'Test Notif (3d)';
-                        }
-                        isTestCountdownActive = false;
-                    }, 1400);
-                }, 3000);
             });
         }
 
@@ -2616,8 +2349,12 @@
 
         tabBtns.forEach(function (btn) {
             btn.addEventListener('click', function () {
-                tabBtns.forEach(function (b) { b.classList.remove('active'); });
+                tabBtns.forEach(function (b) {
+                    b.classList.remove('active');
+                    b.setAttribute('aria-selected', 'false');
+                });
                 btn.classList.add('active');
+                btn.setAttribute('aria-selected', 'true');
                 currentFilter = btn.getAttribute('data-filter') || 'all';
                 renderList();
             });
@@ -2654,96 +2391,65 @@
             });
         }
 
-        function sanitizeText(str) {
-            return String(str == null ? '' : str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
-        }
-
-        function renderNotifMetrics(item) {
-            if (!item || !item.value) return '';
-            var raw = String(item.value).trim();
-            var parts = raw.split(/\s*·\s*|\s*;\s*/);
-            var hasColon = parts.some(function (p) { return p.indexOf(':') !== -1; });
-            if (!hasColon) {
-                return '<div class="notif-card-metrics"><div class="notif-metric-chip"><span class="notif-chip-val">' + sanitizeText(raw) + '</span></div></div>';
-            }
-
-            var chipsHtml = '<div class="notif-card-metrics">';
-            parts.forEach(function (part) {
-                var colonIdx = part.indexOf(':');
-                if (colonIdx !== -1) {
-                    var lbl = part.substring(0, colonIdx).trim();
-                    var val = part.substring(colonIdx + 1).trim();
-                    var isAlertMetric = false;
-                    if (item.type === 'warning') {
-                        var checkContext = ((item.title || '') + ' ' + (item.desc || '')).toLowerCase();
-                        var lblLower = lbl.toLowerCase();
-                        if ((lblLower.indexOf('suhu') !== -1 && checkContext.indexOf('suhu') !== -1) ||
-                            (lblLower.indexOf('ph') !== -1 && checkContext.indexOf('ph') !== -1) ||
-                            (lblLower.indexOf('ec') !== -1 && checkContext.indexOf('ec') !== -1) ||
-                            (lblLower.indexOf('kelembapan') !== -1 && checkContext.indexOf('kelembapan') !== -1) ||
-                            (lblLower.indexOf('rh') !== -1 && checkContext.indexOf('kelembapan') !== -1)) {
-                            isAlertMetric = true;
-                        }
-                    }
-                    var chipCls = isAlertMetric ? 'notif-metric-chip is-alert' : 'notif-metric-chip';
-                    chipsHtml += '<div class="' + chipCls + '">' +
-                        '<span class="notif-chip-label">' + sanitizeText(lbl) + '</span>' +
-                        '<span class="notif-chip-val">' + sanitizeText(val) + (isAlertMetric ? ' <span class="notif-chip-indicator" aria-hidden="true">↑</span>' : '') + '</span>' +
-                        '</div>';
-                } else if (part.trim()) {
-                    chipsHtml += '<div class="notif-metric-chip"><span class="notif-chip-val">' + sanitizeText(part.trim()) + '</span></div>';
-                }
-            });
-            chipsHtml += '</div>';
-            return chipsHtml;
-        }
-
         function renderList() {
-            updateClearAllBtnState();
+            updateControlsState();
             if (!listContainer) return;
+
             var filtered = notifications.filter(function (item) {
                 if (currentFilter === 'all') return true;
                 return item.type === currentFilter;
             });
 
-            var total = filtered.length;
-            if (total === 0) {
-                listContainer.innerHTML = '<div class="notif-empty"><div class="notif-empty-icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg></div><div class="notif-empty-title">Tidak Ada Notifikasi</div><div class="notif-empty-desc">Saat ini tidak ada pemberitahuan atau peringatan baru dari sensor.</div></div>';
+            var visibleItems = isExpandedAll ? filtered : filtered.slice(0, COMPACT_LIMIT);
+
+            if (visibleItems.length === 0) {
+                var emptyTitle = currentFilter === 'warning'
+                    ? 'Tidak Ada Peringatan'
+                    : (currentFilter === 'normal' ? 'Belum Ada Status Normal' : 'Belum Ada Notifikasi');
+                var emptyDesc = notifications.length === 0
+                    ? 'Notifikasi akan muncul otomatis ketika perangkat ESP32 mengirim telemetri sensor.'
+                    : 'Tidak ada notifikasi yang cocok dengan filter yang dipilih.';
+                listContainer.innerHTML =
+                    '<div class="notif-empty">' +
+                        '<div class="notif-empty-icon">' +
+                            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+                                '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>' +
+                                '<path d="M13.73 21a2 2 0 0 1-3.46 0"></path>' +
+                            '</svg>' +
+                        '</div>' +
+                        '<div class="notif-empty-title">' + emptyTitle + '</div>' +
+                        '<div class="notif-empty-desc">' + emptyDesc + '</div>' +
+                    '</div>';
                 return;
             }
 
             var html = '';
-            filtered.forEach(function (item, idx) {
+            visibleItems.forEach(function (item, idx) {
                 ensureNotifItemIdentity(item, idx);
                 var isWarn = item.type === 'warning';
-                var cardCls = isWarn ? ' is-warning' : ' is-normal';
-                var rawTag = (item.tag || (isWarn ? 'Suhu Tandon' : 'Sensor Normal'))
-                    .replace(/^PERINGATAN\s*/i, '')
-                    .trim();
-                if (!rawTag) rawTag = (isWarn ? 'Peringatan Sensor' : 'Sensor Normal');
+                var cardCls = (isWarn ? ' is-warning' : ' is-normal') + (idx === 0 && isWarn ? ' is-highlighted' : '');
+                var category = isWarn ? 'Peringatan' : 'Telemetri';
+                var relTime = formatRelativeTime(item.ts, item.time);
+                var fullTimeTitle = item.time ? ('Waktu: ' + item.time) : '';
 
-                html += [
-                    '<div class="notif-card' + cardCls + '">',
-                    '  <div class="notif-card-header">',
-                    '    <div class="notif-card-meta">',
-                    '      <span class="notif-card-app-name">' + sanitizeText(rawTag) + '</span>',
-                    '      <span class="notif-card-time">' + sanitizeText(item.time || '') + '</span>',
-                    '    </div>',
-                    '    <button type="button" class="notif-card-delete" data-notif-id="' + encodeURIComponent(item.id) + '" title="Tutup Notifikasi" aria-label="Tutup Notifikasi">',
-                    '      <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5" /><line x1="10.5" y1="3.5" x2="3.5" y2="10.5" /></svg>',
-                    '    </button>',
-                    '  </div>',
-                    '  <div class="notif-card-body">',
-                    '    <h4 class="notif-card-title">' + sanitizeText(item.title || 'Notifikasi Sensor') + '</h4>',
-                    (item.desc ? '    <p class="notif-card-desc">' + sanitizeText(item.desc) + '</p>' : ''),
-                    '  </div>',
-                    renderNotifMetrics(item),
-                    '</div>'
-                ].join('');
+                html +=
+                    '<div class="notif-card' + cardCls + '" title="' + escapeHtmlCell(fullTimeTitle) + '">' +
+                        '<div class="notif-avatar-wrap">' +
+                            '<div class="notif-avatar">' + getSensorIconSvg(item) + '</div>' +
+                            '<span class="notif-status-dot" aria-label="' + (isWarn ? 'Status Peringatan' : 'Status Normal') + '"></span>' +
+                        '</div>' +
+                        '<div class="notif-content">' +
+                            '<p class="notif-message">' + formatNotificationMessageHtml(item) + '</p>' +
+                            '<div class="notif-meta-row">' +
+                                '<span>' + category + '</span>' +
+                                '<span class="notif-meta-dot" aria-hidden="true">·</span>' +
+                                '<span>' + escapeHtmlCell(relTime) + '</span>' +
+                            '</div>' +
+                        '</div>' +
+                        '<button type="button" class="notif-card-delete" data-notif-id="' + encodeURIComponent(item.id) + '" title="Hapus Notifikasi" aria-label="Hapus Notifikasi">' +
+                            '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5" /><line x1="10.5" y1="3.5" x2="3.5" y2="10.5" /></svg>' +
+                        '</button>' +
+                    '</div>';
             });
             listContainer.innerHTML = html;
         }
@@ -2756,13 +2462,12 @@
 
             notifications.unshift(item);
             if (notifications.length > 50) notifications.pop();
-            updateClearAllBtnState();
+            updateControlsState();
             if (!backdrop.classList.contains('open') && item.type === 'warning') {
                 unreadCount++;
                 updateBadge();
             }
             if (backdrop.classList.contains('open')) {
-                currentNotifPage = 1;
                 renderList();
             } else if (!isRunningInApk && item.type === 'warning') {
                 playNotificationChime();
@@ -2797,13 +2502,8 @@
                     if (nextList.length >= 50) break;
                 }
             }
-            if (nextList.length === 0) {
-                var activeDummies = dummyInitialNotifs.filter(function (n) { return !deletedSet[n.id]; });
-                if (activeDummies.length === 0) activeDummies = dummyInitialNotifs.slice();
-                nextList = activeDummies.slice();
-            }
             notifications = nextList;
-            updateClearAllBtnState();
+            updateControlsState();
             if (!backdrop.classList.contains('open')) {
                 unreadCount = notifications.filter(function (n) { return n.type === 'warning'; }).length;
                 updateBadge();
@@ -2812,28 +2512,9 @@
             }
         };
 
-        updateClearAllBtnState();
+        updateControlsState();
         updateBadge();
-
-        if (notifications.length > 0) {
-            setTimeout(function () {
-                var warnItem = notifications.filter(function (n) { return n.type === 'warning'; })[0] || notifications[0];
-                if (warnItem && window.AndroidBridge && typeof window.AndroidBridge.postNotification === 'function') {
-                    try {
-                        window.AndroidBridge.postNotification(
-                            warnItem.title,
-                            warnItem.desc,
-                            warnItem.value,
-                            warnItem.type === 'warning',
-                            warnItem.time
-                        );
-                    } catch (e) { }
-                } else if (warnItem && !isRunningInApk && !backdrop.classList.contains('open')) {
-                    playNotificationChime();
-                    showWebNotificationToast(warnItem);
-                }
-            }, 1200);
-        }
+        renderList();
     }
 
     function initAllWidgets() {
@@ -2841,7 +2522,6 @@
         initSensorTablePagination();
         initAwsTablePagination();
         initAIAssistant();
-        initSettingModal();
         initNotificationModal();
         initScrollReveal();
     }

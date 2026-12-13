@@ -800,19 +800,15 @@
         </div>
     </main>
 
-    <!-- Floating Clean Glass Bar (Viewer Access & Demo Credentials) -->
+    <!-- Floating Clean Glass Bar (Viewer Access) -->
     <footer class="bottom-action-bar">
         <a href="indexViewer.html" class="link-viewer">
             <span>Masuk sebagai Pengunjung (Viewer)</span>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <line x1="5" y1="12" x2="19" y2="12"></line>
                 <polyline points="12 5 19 12 12 19"></polyline>
             </svg>
         </a>
-        <div class="bar-divider"></div>
-        <div class="demo-chip" id="demoChip" title="Klik untuk mengisi akun demo Admin otomatis">
-            <span>💡 Akun demo: <code>admin</code> / <code>admin123</code></span>
-        </div>
     </footer>
 
     <script>
@@ -827,9 +823,6 @@
             const btnText = document.getElementById('btnText');
             const toast = document.getElementById('loginToast');
             const card = document.getElementById('cardElement');
-            const demoChip = document.getElementById('demoChip');
-            const usernameBox = document.getElementById('usernameBox');
-            const passwordBox = document.getElementById('passwordBox');
 
             // Restore remembered username
             const savedUser = localStorage.getItem('tefa_saved_username');
@@ -839,35 +832,27 @@
                 passwordInput.focus();
             }
 
-            // Demo chip autofill
-            if (demoChip) {
-                demoChip.addEventListener('click', () => {
-                    usernameInput.value = 'admin';
-                    passwordInput.value = 'admin123';
-                    showToast('Kredensial demo terisi otomatis. Klik tombol Login!', 'success');
-                });
-            }
+            // Toggle Password Visibility (Eye with slash vs Open Eye)
+            const eyeSlashIcon = `<path d="M1098.75 606C1098.75 606 1101.75 600 1107 600C1112.25 600 1115.25 606 1115.25 606C1115.25 606 1112.25 612 1107 612C1101.75 612 1098.75 606 1098.75 606Z" /><path d="M1109.25 606C1109.25 607.243 1108.24 608.25 1107 608.25C1105.76 608.25 1104.75 607.243 1104.75 606C1104.75 604.757 1105.76 603.75 1107 603.75C1108.24 603.75 1109.25 604.757 1109.25 606Z" /><line x1="1098" y1="599" x2="1116" y2="613" />`;
+            const eyeOpenIcon = `<path d="M1098.75 606C1098.75 606 1101.75 600 1107 600C1112.25 600 1115.25 606 1115.25 606C1115.25 606 1112.25 612 1107 612C1101.75 612 1098.75 606 1098.75 606Z" /><path d="M1109.25 606C1109.25 607.243 1108.24 608.25 1107 608.25C1105.76 608.25 1104.75 607.243 1104.75 606C1104.75 604.757 1105.76 603.75 1107 603.75C1108.24 603.75 1109.25 604.757 1109.25 606Z" />`;
 
-            // Password visibility toggle
-            let isVisible = false;
-                    // Toggle Password Visibility (Eye with slash vs Open Eye)
-        const eyeSlashIcon = `<path d="M1098.75 606C1098.75 606 1101.75 600 1107 600C1112.25 600 1115.25 606 1115.25 606C1115.25 606 1112.25 612 1107 612C1101.75 612 1098.75 606 1098.75 606Z" /><path d="M1109.25 606C1109.25 607.243 1108.24 608.25 1107 608.25C1105.76 608.25 1104.75 607.243 1104.75 606C1104.75 604.757 1105.76 603.75 1107 603.75C1108.24 603.75 1109.25 604.757 1109.25 606Z" /><line x1="1098" y1="599" x2="1116" y2="613" />`;
-        const eyeOpenIcon = `<path d="M1098.75 606C1098.75 606 1101.75 600 1107 600C1112.25 600 1115.25 606 1115.25 606C1115.25 606 1112.25 612 1107 612C1101.75 612 1098.75 606 1098.75 606Z" /><path d="M1109.25 606C1109.25 607.243 1108.24 608.25 1107 608.25C1105.76 608.25 1104.75 607.243 1104.75 606C1104.75 604.757 1105.76 603.75 1107 603.75C1108.24 603.75 1109.25 604.757 1109.25 606Z" />`;
-
-        togglePasswordBtn.addEventListener('click', () => {
-            const isPassword = passwordInput.getAttribute('type') === 'password';
-            passwordInput.setAttribute('type', isPassword ? 'text' : 'password');
-            eyeIcon.innerHTML = isPassword ? eyeOpenIcon : eyeSlashIcon;
-        });
+            togglePasswordBtn.addEventListener('click', () => {
+                const isPassword = passwordInput.getAttribute('type') === 'password';
+                passwordInput.setAttribute('type', isPassword ? 'text' : 'password');
+                eyeIcon.innerHTML = isPassword ? eyeOpenIcon : eyeSlashIcon;
+            });
 
             let toastTimer = null;
             function showToast(message, type = 'error') {
                 clearTimeout(toastTimer);
                 toast.className = `login-toast ${type} show`;
                 const icon = type === 'error'
-                    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`
-                    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`;
-                toast.innerHTML = `${icon}<span>${message}</span>`;
+                    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`
+                    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`;
+                toast.innerHTML = icon;
+                const span = document.createElement('span');
+                span.textContent = String(message || '');
+                toast.appendChild(span);
 
                 toastTimer = setTimeout(() => {
                     toast.classList.remove('show');
@@ -878,19 +863,12 @@
             if (viewerLoginBtn) {
                 viewerLoginBtn.addEventListener('click', (e) => {
                     e.preventDefault();
-                    sessionStorage.setItem('tefa_auth_user', JSON.stringify({
-                        username: 'Pengunjung',
-                        role: 'viewer',
-                        loginTime: new Date().toISOString()
-                    }));
-                    showToast('Login berhasil! Mengalihkan ke Dashboard Viewer...', 'success');
-                    setTimeout(() => {
-                        window.location.href = 'indexViewer.html';
-                    }, 400);
+                    sessionStorage.removeItem('tefa_auth_user');
+                    window.location.href = 'indexViewer.html';
                 });
             }
 
-            // Form Submit Authentication
+            // Form Submit Authentication (Mode Standalone Lokal)
             loginForm.addEventListener('submit', (e) => {
                 e.preventDefault();
 
@@ -909,20 +887,13 @@
                 submitBtn.style.opacity = '0.85';
 
                 setTimeout(() => {
+                    const userLower = username.toLowerCase();
                     const isValidAdmin = (
-                        (username.toLowerCase() === 'admin' && password === 'admin123') ||
-                        (username.toLowerCase() === 'admin@tefa.id' && password === 'admin123') ||
-                        (username.toLowerCase() === 'tefa' && password === 'mappi32')
-                    );
-
-                    const isValidViewer = (
-                        (username.toLowerCase() === 'viewer' && (password === 'viewer' || password === 'viewer123')) ||
-                        (username.toLowerCase() === 'pengunjung' && (password === 'pengunjung' || password === '123456' || password === 'viewer'))
+                        ((userLower === 'admin' || userLower === 'admin@tefa.id') && password === 'admin123') ||
+                        (userLower === 'tefa' && password === 'mappi32')
                     );
 
                     if (isValidAdmin) {
-                        showToast('Login berhasil! Mengalihkan ke Dashboard Admin...', 'success');
-
                         if (rememberMeCheck.checked) {
                             localStorage.setItem('tefa_saved_username', username);
                         } else {
@@ -935,44 +906,26 @@
                             loginTime: new Date().toISOString()
                         }));
 
+                        showToast('Login berhasil! Mengalihkan ke Dashboard Admin...', 'success');
                         setTimeout(() => {
-                            window.location.href = 'indexAdmin.html';
-                        }, 600);
-                    } else if (isValidViewer) {
-                        showToast('Login berhasil! Mengalihkan ke Dashboard Viewer...', 'success');
-
-                        if (rememberMeCheck.checked) {
-                            localStorage.setItem('tefa_saved_username', username);
-                        } else {
-                            localStorage.removeItem('tefa_saved_username');
-                        }
-
-                        sessionStorage.setItem('tefa_auth_user', JSON.stringify({
-                            username: username,
-                            role: 'viewer',
-                            loginTime: new Date().toISOString()
-                        }));
-
-                        setTimeout(() => {
-                            window.location.href = 'indexViewer.html';
-                        }, 600);
-                    } else {
-                        submitBtn.disabled = false;
-                        btnText.textContent = 'Login';
-                        submitBtn.style.opacity = '1';
-                        showToast('Username atau Kata Sandi salah. Gunakan admin / admin123', 'error');
-
-                        card.style.animation = 'none';
-                        setTimeout(() => {
-                            card.style.animation = 'cardShake 0.4s ease';
-                        }, 10);
-                        passwordInput.value = '';
-                        passwordInput.focus();
+                            window.location.replace('indexAdmin.html');
+                        }, 450);
+                        return;
                     }
-                }, 350);
-            });
 
-            
+                    submitBtn.disabled = false;
+                    btnText.textContent = 'Login';
+                    submitBtn.style.opacity = '1';
+                    showToast('Username atau Kata Sandi salah.', 'error');
+
+                    card.style.animation = 'none';
+                    setTimeout(() => {
+                        card.style.animation = 'cardShake 0.4s ease';
+                    }, 10);
+                    passwordInput.value = '';
+                    passwordInput.focus();
+                }, 250);
+            });
         });
     </script>
 </body>
