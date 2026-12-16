@@ -7,14 +7,15 @@
     <title>Hydroponic Dashboard - Admin</title>
     <script>
         (function () {
+            var loginUrl = window.location.protocol === 'file:' ? 'login.html' : '/login';
             try {
                 var raw = sessionStorage.getItem('tefa_auth_user');
                 var auth = raw ? JSON.parse(raw) : null;
                 if (!auth || auth.role !== 'admin') {
-                    window.location.replace('login.html');
+                    window.location.replace(loginUrl);
                 }
             } catch (e) {
-                window.location.replace('login.html');
+                window.location.replace(loginUrl);
             }
         })();
     </script>

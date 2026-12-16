@@ -32,7 +32,7 @@
                     <a href="#top" class="active">Dashboard</a><a href="#telemetri">Telemetri</a><a
                         href="#hardware">Hardware</a><a href="#aws">AWS</a>
                 </div>
-                <div class="nav-user" role="button" tabindex="0" title="Masuk ke Halaman Login" aria-label="Masuk ke Halaman Login" onclick="window.location.href='login.html'" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href='login.html';}"><span>Viewer</span>
+                <div class="nav-user" role="button" tabindex="0" title="Masuk ke Halaman Login" aria-label="Masuk ke Halaman Login" onclick="window.location.href=(window.location.protocol==='file:'?'login.html':'/login')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=(window.location.protocol==='file:'?'login.html':'/login');}"><span>Viewer</span>
                     <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.7"
                         stroke-linecap="round" stroke-linejoin="round">
                         <circle cx="12" cy="12" r="10" stroke="rgba(255,255,255,0.32)" stroke-width="1.4" />
@@ -67,7 +67,7 @@
             <!-- Mobile Navigation Dropdown (Melebar ke Bawah) -->
             <div class="mobile-nav-dropdown" id="mobileNavDropdown" aria-hidden="true"
                 aria-label="Menu Navigasi Mobile">
-                <div class="mobile-nav-user-badge" role="button" tabindex="0" title="Masuk ke Halaman Login" aria-label="Masuk ke Halaman Login" onclick="window.location.href='login.html'" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href='login.html';}">
+                <div class="mobile-nav-user-badge" role="button" tabindex="0" title="Masuk ke Halaman Login" aria-label="Masuk ke Halaman Login" onclick="window.location.href=(window.location.protocol==='file:'?'login.html':'/login')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=(window.location.protocol==='file:'?'login.html':'/login');}">
                     <div class="mobile-user-avatar">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF"
                             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

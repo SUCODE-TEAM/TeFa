@@ -322,6 +322,8 @@ server {
 
     root ${APP_DIR};
     index indexViewer.html index.html;
+    absolute_redirect off;
+    port_in_redirect off;
 
     # Security headers
     add_header X-Frame-Options "SAMEORIGIN" always;
@@ -333,6 +335,24 @@ server {
     gzip_vary on;
     gzip_min_length 1024;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    # Clean URLs: sembunyikan indexViewer.html, indexAdmin.html, login.html
+    location = /index.html { return 301 /; }
+    location = /indexViewer.html { return 301 /; }
+    location = /indexAdmin.html { return 301 /admin; }
+    location = /login.html { return 301 /login; }
+
+    location = / {
+        try_files /indexViewer.html =404;
+    }
+
+    location = /admin {
+        try_files /indexAdmin.html =404;
+    }
+
+    location = /login {
+        try_files /login.html =404;
+    }
 
     # Server-Sent Events (SSE) 24/7 tanpa buffering agar update sensor instan 0ms
     location = /api/stream {
@@ -505,8 +525,8 @@ fi
 # ------------------------------------------------------------------------------
 log_info "Memverifikasi Web, REST API, MQTT Logger, dan PostgreSQL..."
 
-if curl -fsI "http://127.0.0.1:${HTTP_PORT}/indexViewer.html" >/dev/null 2>&1; then
-    log_ok "Web merespons HTTP 200 OK."
+if curl -fsI "http://127.0.0.1:${HTTP_PORT}/" >/dev/null 2>&1; then
+    log_ok "Web merespons HTTP 200 OK (Clean URLs: /, /login, /admin)."
 else
     log_warn "Web lokal belum merespons 200 OK. Cek /var/log/nginx/error.log"
 fi
@@ -535,7 +555,7 @@ elif [[ -n "${CF_TUNNEL_TOKEN}" ]]; then
 echo " Cloudflare Tunnel: Aktif (Named Tunnel permanen sesuai dashboard Cloudflare)"
 echo "------------------------------------------------------------------------------"
 fi
-echo " Local Web HTTP   : http://${SERVER_IP}:${HTTP_PORT}/"
+echo " Local Web HTTP   : http://${SERVER_IP}:${HTTP_PORT}/ (Admin: /admin | Login: /login)"
 echo " Local Web HTTPS  : https://${SERVER_IP}:${HTTPS_PORT}/"
 echo " Local REST API   : http://${SERVER_IP}:${HTTP_PORT}/api/health"
 echo " Web Root         : ${APP_DIR}"

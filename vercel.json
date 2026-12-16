@@ -1,0 +1,14 @@
+{
+  "cleanUrls": true,
+  "redirects": [
+    { "source": "/index.html", "destination": "/", "permanent": true },
+    { "source": "/indexViewer.html", "destination": "/", "permanent": true },
+    { "source": "/indexAdmin.html", "destination": "/admin", "permanent": true },
+    { "source": "/login.html", "destination": "/login", "permanent": true }
+  ],
+  "rewrites": [
+    { "source": "/", "destination": "/indexViewer.html" },
+    { "source": "/admin", "destination": "/indexAdmin.html" },
+    { "source": "/login", "destination": "/login.html" }
+  ]
+}

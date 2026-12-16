@@ -20,8 +20,9 @@
         } catch (e) {
             auth = null;
         }
+        var isFileProto = window.location.protocol === 'file:';
         if (!auth || auth.role !== 'admin') {
-            window.location.replace('login.html');
+            window.location.replace(isFileProto ? 'login.html' : '/login');
             return;
         }
 
@@ -36,7 +37,7 @@
 
         function handleLogout() {
             sessionStorage.removeItem('tefa_auth_user');
-            window.location.replace('indexViewer.html');
+            window.location.replace(isFileProto ? 'indexViewer.html' : '/');
         }
 
         var logoutBtn = document.getElementById('adminLogoutBtn');

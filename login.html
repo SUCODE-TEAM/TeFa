@@ -860,12 +860,20 @@
                 }, 3500);
             }
 
+            const isFileProto = window.location.protocol === 'file:';
+            const viewerUrl = isFileProto ? 'indexViewer.html' : '/';
+            const adminUrl = isFileProto ? 'indexAdmin.html' : '/admin';
+
+            document.querySelectorAll('a[href="indexViewer.html"]').forEach((link) => {
+                link.setAttribute('href', viewerUrl);
+            });
+
             const viewerLoginBtn = document.getElementById('viewerLoginBtn');
             if (viewerLoginBtn) {
                 viewerLoginBtn.addEventListener('click', (e) => {
                     e.preventDefault();
                     sessionStorage.removeItem('tefa_auth_user');
-                    window.location.href = 'indexViewer.html';
+                    window.location.href = viewerUrl;
                 });
             }
 
@@ -968,7 +976,7 @@
 
                     showToast('Login berhasil! Mengalihkan ke Dashboard Admin...', 'success');
                     setTimeout(() => {
-                        window.location.replace('indexAdmin.html');
+                        window.location.replace(adminUrl);
                     }, 450);
                     return;
                 }
