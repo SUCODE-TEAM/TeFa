@@ -143,6 +143,7 @@
     var lastNotifStatus = null;
     var lastTelemetryAt = 0;
     var lastLivePacketAt = 0;
+    var hasRenderedSensorData = false;
     var sseSource = null;
     var activeIntervalMin = 1;
     var telemetryHistory = []; // live short buffer for AWS bars
@@ -969,6 +970,7 @@
     function updateDashboardUI(payload, options) {
         if (!payload || !Array.isArray(payload.sensors)) return;
         var isSnapshot = !!(options && options.isSnapshot);
+        hasRenderedSensorData = true;
 
         var sensorMap = {};
         payload.sensors.forEach(function (s) {
@@ -1658,16 +1660,21 @@
         }
     }
 
-    function updateDeviceStatusUI(payload) {
+    function updateDeviceStatusUI(payload, options) {
         if (!payload || typeof payload !== 'object') return;
+        var isSnapshot = !!(options && options.isSnapshot);
         lastDeviceStatus = payload;
-        lastTelemetryAt = Date.now();
+        if (!isSnapshot) {
+            lastTelemetryAt = Date.now();
+        }
         if (payload.active_interval_minutes !== undefined && Number(payload.active_interval_minutes) > 0) {
             activeIntervalMin = Number(payload.active_interval_minutes);
         }
 
         var uptimeEl = document.getElementById('uptime');
-        if (uptimeEl) uptimeEl.textContent = formatWibTime(resolveReliableTimestamp(payload.timestamp).toISOString()) + ' WIB';
+        if (uptimeEl && (!isSnapshot || uptimeEl.textContent === '00:00:00' || uptimeEl.textContent === '--:--:--')) {
+            uptimeEl.textContent = formatWibTime(resolveReliableTimestamp(payload.timestamp || payload.received_at).toISOString()) + ' WIB';
+        }
 
         var hwItems = document.querySelectorAll('.hero .hw > div');
         if (hwItems.length > 0) {
@@ -1757,13 +1764,17 @@
 
         MQTT_CONFIG.options.clientId = 'tefa_web_' + Math.random().toString(16).slice(2, 10);
         console.log('[TeFa MQTT] Menghubungkan ke ' + MQTT_CONFIG.brokerUrl + ' (MQTT v3.1.1)...');
-        setConnectionUI('Connecting', 'Menghubungkan MQTT...', false);
+        if (!hasRenderedSensorData) {
+            setConnectionUI('Connecting', 'Menghubungkan MQTT...', false);
+        }
 
         var client = mqtt.connect(MQTT_CONFIG.brokerUrl, MQTT_CONFIG.options);
 
         client.on('connect', function () {
             console.log('[TeFa MQTT] Terhubung ke ' + MQTT_CONFIG.brokerUrl + '! Mendaftarkan subscriptions...');
-            setConnectionUI('Online', 'Menunggu data...', true);
+            if (!hasRenderedSensorData) {
+                setConnectionUI('Online', 'Menunggu data...', true);
+            }
 
             var topics = [MQTT_CONFIG.topic, MQTT_CONFIG.statusTopic, MQTT_CONFIG.publishTopic].filter(Boolean);
             var seen = {};
@@ -1908,7 +1919,9 @@
                             setConnectionUI('Error', 'Gagal subscribe', false);
                         } else {
                             console.log('[TeFa MQTT] Topik subscribe diganti ke ' + nextSub);
-                            setConnectionUI('Online', 'Menunggu data...', true);
+                            if (!hasRenderedSensorData) {
+                                setConnectionUI('Online', 'Menunggu data...', true);
+                            }
                         }
                     });
                 } catch (e) {
@@ -2053,7 +2066,7 @@
         }
 
         if (latest.status && typeof latest.status === 'object') {
-            updateDeviceStatusUI(latest.status);
+            updateDeviceStatusUI(latest.status, { isSnapshot: true });
         }
 
         var snapPayload = buildPayloadFromDbRows(latest.sensor || latest.latestSensor, latest.aws || latest.latestAws);
@@ -2084,7 +2097,7 @@
             if (typeof snap.minAirTemp === 'number') minAirTemp = snap.minAirTemp;
             if (typeof snap.maxAirTemp === 'number') maxAirTemp = snap.maxAirTemp;
             if (snap.lastDeviceStatus) {
-                updateDeviceStatusUI(snap.lastDeviceStatus);
+                updateDeviceStatusUI(snap.lastDeviceStatus, { isSnapshot: true });
             }
             if (snap.payload && Array.isArray(snap.payload.sensors)) {
                 updateDashboardUI(snap.payload, { isSnapshot: true });
