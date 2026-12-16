@@ -934,6 +934,7 @@
                 let authUser = null;
                 let authToken = null;
                 let apiRejected = false;
+                let apiErrorMsg = '';
 
                 const apiBase = resolveLoginApiBase();
                 if (apiBase && typeof fetch === 'function') {
@@ -948,15 +949,16 @@
                         });
                         clearTimeout(timer);
 
+                        const data = await resp.json().catch(() => ({}));
                         if (resp.ok) {
-                            const data = await resp.json();
                             if (data && data.ok && data.user) {
                                 authSuccess = true;
                                 authUser = data.user;
                                 authToken = data.token || null;
                             }
-                        } else if (resp.status === 401 || resp.status === 403) {
+                        } else if (resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 429) {
                             apiRejected = true;
+                            if (data && data.error) apiErrorMsg = String(data.error);
                         }
                     } catch (err) { }
                 }
@@ -998,7 +1000,7 @@
                 submitBtn.disabled = false;
                 btnText.textContent = 'Login';
                 submitBtn.style.opacity = '1';
-                showToast('Username atau Kata Sandi salah.', 'error');
+                showToast(apiErrorMsg || 'Username atau Kata Sandi salah.', 'error');
 
                 card.style.animation = 'none';
                 setTimeout(() => {

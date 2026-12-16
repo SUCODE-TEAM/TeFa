@@ -2350,12 +2350,20 @@
         var baseUrl = POSTGRES_API_CONFIG.baseUrl;
         if (!baseUrl || typeof fetch !== 'function' || !settingsObj) return;
         try {
+            var authRaw = sessionStorage.getItem('tefa_auth_user');
+            var authObj = authRaw ? JSON.parse(authRaw) : null;
+            var token = authObj && authObj.token ? String(authObj.token).trim() : '';
+            if (!token) return; // Hanya kirim ke backend jika admin terautentikasi dengan token
+
             var safeCopy = Object.assign({}, settingsObj);
             // Jangan kirim API Key AI pribadi ke database bersama
             delete safeCopy.apiKey;
             fetch(baseUrl + '/settings/dashboard_settings', {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + token
+                },
                 body: JSON.stringify(safeCopy)
             }).catch(function () { });
         } catch (e) { }

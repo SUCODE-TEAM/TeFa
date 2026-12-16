@@ -16,10 +16,11 @@ if (fs.existsSync('/etc/tefa/db.env')) {
 dotenv.config({ path: path.join(__dirname, '.env') });
 
 // ==============================================================================
-// Konfigurasi Server, Database PostgreSQL, dan MQTT Broker (24/7 Always-On)
+// Konfigurasi Server, PostgreSQL (Parameterized + Timeout), & MQTT 24/7
 // ==============================================================================
 const PORT = parseInt(process.env.API_PORT || '3001', 10);
 const HOST = process.env.API_HOST || '127.0.0.1';
+const INGEST_API_KEY = String(process.env.INGEST_API_KEY || '').trim();
 
 const MQTT_CONFIG = {
     brokerUrl: process.env.MQTT_BROKER_URL || 'wss://broker.emqx.io:8084/mqtt',
@@ -28,29 +29,127 @@ const MQTT_CONFIG = {
     statusTopic: process.env.MQTT_TOPIC_STATUS || 'tefa/hidroponik/status'
 };
 
-const pool = new Pool(
-    process.env.DATABASE_URL
-        ? { connectionString: process.env.DATABASE_URL, max: 10, idleTimeoutMillis: 30000 }
-        : {
-              host: process.env.PGHOST || 'localhost',
-              port: parseInt(process.env.PGPORT || '5432', 10),
-              database: process.env.PGDATABASE || 'tefa_iot',
-              user: process.env.PGUSER || 'tefa_user',
-              password: process.env.PGPASSWORD || 'tefa_secure_pass_2026',
-              max: 10,
-              idleTimeoutMillis: 30000
-          }
-);
+const poolConfig = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL }
+    : {
+          host: process.env.PGHOST || 'localhost',
+          port: parseInt(process.env.PGPORT || '5432', 10),
+          database: process.env.PGDATABASE || 'tefa_iot',
+          user: process.env.PGUSER || 'tefa_user',
+          password: process.env.PGPASSWORD || 'tefa_secure_pass_2026'
+      };
+
+// Hardening koneksi PostgreSQL: timeout query 5 detik (cegah blind SQLi pg_sleep / DoS) + kunci search_path
+const pool = new Pool({
+    ...poolConfig,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 5000,
+    statement_timeout: 5000,
+    query_timeout: 5000,
+    options: '-c search_path=public'
+});
 
 pool.on('error', (err) => {
     console.error('[TeFa DB] Pool error:', err.message);
 });
 
 // ==============================================================================
+// Hardening Keamanan: WAF Filter, Anti-SQLi, Anti-Judol, & Rate Limiter
+// ==============================================================================
+const SUSPICIOUS_PROBE_RE = new RegExp(
+    [
+        // SQL Injection patterns
+        '(\\bunion\\b.{0,20}\\bselect\\b)',
+        '(\\bselect\\b.{0,30}\\bfrom\\b.{0,30}(information_schema|pg_catalog|pg_shadow|pg_user|users))',
+        '(pg_sleep|waitfor\\s+delay|benchmark\\s*\\(|sleep\\s*\\()',
+        '(copy\\s+.{0,40}to\\s+program|lo_import|lo_export|pg_read_file)',
+        "('\\s*(or|and)\\s*['0-9]+\\s*=\\s*['0-9]+)",
+        '(--\\s*$|;\\s*(drop|alter|truncate|delete|insert|update)\\s+)',
+        // XSS / Webshell / Path Traversal / CMS scanner patterns
+        '(<\\s*script|javascript:|vbscript:|on(error|load|click|mouseover)\\s*=|<\\s*iframe|<\\s*object)',
+        '(\\.\\./|%2e%2e|etc/passwd|/proc/self)',
+        '(\\.(php|phtml|phar|asp|aspx|jsp|cgi)\\b|wp-admin|wp-login|xmlrpc|phpmyadmin|adminer|eval\\s*\\(|base64_decode|system\\s*\\(|passthru\\s*\\()',
+        // Pola spam / susupan judi online (judol)
+        '(\\bslot\\s*gacor\\b|\\bmaxwin\\b|\\bjudol\\b|\\bjudi\\s*online\\b|\\bsbobet\\b|\\btogel\\b|\\brtp\\s*live\\b|\\bpragmatic\\s*play\\b|\\bzeus\\s*slot\\b|\\bdeposit\\s*pulsa\\b|\\bsitus\\s*slot\\b|\\bbandar\\s*togel\\b)'
+    ].join('|'),
+    'i'
+);
+
+const ALLOWED_SETTINGS_KEYS = new Set(['dashboard_settings', 'control_config']);
+
+function getClientIp(req) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) {
+        return fwd.split(',')[0].trim();
+    }
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function containsDangerousPayload(value, depth = 0) {
+    if (depth > 8) return true;
+    if (value === null || value === undefined) return false;
+    if (typeof value === 'string') {
+        if (value.length > 4096) return true;
+        return SUSPICIOUS_PROBE_RE.test(value);
+    }
+    if (Array.isArray(value)) {
+        if (value.length > 200) return true;
+        return value.some((item) => containsDangerousPayload(item, depth + 1));
+    }
+    if (typeof value === 'object') {
+        const keys = Object.keys(value);
+        if (keys.length > 100) return true;
+        for (const k of keys) {
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') return true;
+            if (SUSPICIOUS_PROBE_RE.test(k)) return true;
+            if (containsDangerousPayload(value[k], depth + 1)) return true;
+        }
+    }
+    return false;
+}
+
+function sanitizeDeviceId(raw) {
+    const cleaned = String(raw || 'DEV-TSK-01').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    return (cleaned || 'DEV-TSK-01').slice(0, 40);
+}
+
+// In-memory Rate Limiter & Brute-Force Lockout (tanpa dependensi eksternal)
+const apiRateMap = new Map();
+const loginFailMap = new Map();
+
+function checkRateLimit(map, key, maxHits, windowMs) {
+    const now = Date.now();
+    let rec = map.get(key);
+    if (!rec || now > rec.resetAt) {
+        rec = { count: 0, resetAt: now + windowMs };
+        map.set(key, rec);
+    }
+    rec.count += 1;
+    return {
+        allowed: rec.count <= maxHits,
+        remaining: Math.max(0, maxHits - rec.count),
+        retryAfterSec: Math.ceil(Math.max(0, rec.resetAt - now) / 1000)
+    };
+}
+
+// Bersihkan memori rate limiter tiap 5 menit agar RAM tetap kecil 24/7
+setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of apiRateMap.entries()) {
+        if (now > v.resetAt) apiRateMap.delete(k);
+    }
+    for (const [k, v] of loginFailMap.entries()) {
+        if (now > v.resetAt) loginFailMap.delete(k);
+    }
+}, 5 * 60 * 1000);
+
+// ==============================================================================
 // State 24/7 di RAM Server (Instant Render < 5ms saat Web/APK dibuka)
 // ==============================================================================
 const MAX_CACHE_SENSORS = 600;
 const MAX_CACHE_AWS = 500;
+const MAX_SSE_CLIENTS = 150;
 
 const liveState = {
     startedAt: new Date().toISOString(),
@@ -60,8 +159,8 @@ const liveState = {
     latestStatus: null,
     controlConfig: null,
     settings: {},
-    recentSensors: [], // terbaru di index 0 (DESC)
-    recentAws: [],     // terbaru di index 0 (DESC)
+    recentSensors: [],
+    recentAws: [],
     minMax24h: {
         minWaterTemp: null,
         maxWaterTemp: null,
@@ -111,17 +210,21 @@ function buildLiveSnapshot() {
         latestStatus: liveState.latestStatus,
         controlConfig: liveState.controlConfig,
         minMax24h: liveState.minMax24h,
-        mqtt: mqttState,
+        mqtt: {
+            connected: mqttState.connected,
+            lastMessageAt: mqttState.lastMessageAt,
+            totalLogged: mqttState.totalLogged
+        },
         serverUptimeSec: Math.floor(process.uptime()),
         serverTime: new Date().toISOString()
     };
 }
 
 // ==============================================================================
-// Utilitas Keamanan Password (scrypt bawaan Node.js — tanpa native build)
+// Utilitas Keamanan Password & Token (scrypt + HMAC-SHA256 timingSafeEqual)
 // ==============================================================================
 const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.createHash('sha256')
-    .update((process.env.DATABASE_URL || process.env.PGPASSWORD || 'tefa_secret') + '_tefa_auth_v1')
+    .update((process.env.DATABASE_URL || process.env.PGPASSWORD || crypto.randomBytes(32).toString('hex')) + '_tefa_auth_v2')
     .digest('hex');
 
 function hashPassword(plain) {
@@ -145,12 +248,21 @@ function verifyPassword(plain, stored) {
     return false;
 }
 
+function safeStringEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+    const bufA = Buffer.from(a);
+    const bufB = Buffer.from(b);
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function createAuthToken(user) {
     const payload = {
-        id: user.id,
+        id: Number(user.id),
         username: user.username,
         role: user.role,
-        exp: Date.now() + 7 * 24 * 60 * 60 * 1000 // 7 hari
+        iat: Date.now(),
+        exp: Date.now() + 24 * 60 * 60 * 1000 // 24 jam
     };
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
     const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
@@ -159,12 +271,12 @@ function createAuthToken(user) {
 
 function verifyAuthToken(token) {
     if (!token || typeof token !== 'string' || !token.includes('.')) return null;
-    const [body, sig] = token.split('.');
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [body, sig] = parts;
     if (!body || !sig) return null;
     const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
-    const sigBuf = Buffer.from(sig);
-    const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+    if (!safeStringEqual(sig, expectedSig)) return null;
     try {
         const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
         if (!parsed.exp || Date.now() > parsed.exp) return null;
@@ -174,13 +286,36 @@ function verifyAuthToken(token) {
     }
 }
 
+function extractBearerToken(req) {
+    const authHeader = String(req.headers.authorization || '');
+    return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+}
+
+function requireAdminAuth(req, res, next) {
+    const token = extractBearerToken(req);
+    const user = verifyAuthToken(token);
+    if (!user || user.role !== 'admin') {
+        return res.status(401).json({ ok: false, error: 'Akses ditolak. Login admin diperlukan.' });
+    }
+    req.authUser = user;
+    return next();
+}
+
+function requireIngestOrAdmin(req, res, next) {
+    const apiKey = String(req.headers['x-api-key'] || '').trim();
+    if (INGEST_API_KEY && safeStringEqual(apiKey, INGEST_API_KEY)) {
+        return next();
+    }
+    return requireAdminAuth(req, res, next);
+}
+
 // ==============================================================================
 // Format Baris PostgreSQL
 // ==============================================================================
 function formatSensorRow(r) {
     return {
         id: Number(r.id),
-        device_id: r.device_id,
+        device_id: sanitizeDeviceId(r.device_id),
         waktu: r.waktu,
         ph: r.ph !== null ? Number(r.ph) : null,
         ec: r.ec !== null ? Number(r.ec) : null,
@@ -195,7 +330,7 @@ function formatSensorRow(r) {
 function formatAwsRow(r) {
     return {
         id: Number(r.id),
-        device_id: r.device_id,
+        device_id: sanitizeDeviceId(r.device_id),
         waktu: r.waktu,
         temperatur: r.temperatur !== null ? Number(r.temperatur) : null,
         kelembapan: r.kelembapan !== null ? Number(r.kelembapan) : null,
@@ -221,18 +356,18 @@ let activeThresholds = {
 function applyThresholdUpdate(obj) {
     if (!obj || typeof obj !== 'object') return;
     const t = obj.threshold && typeof obj.threshold === 'object' ? obj.threshold : obj;
-    const num = (v) => {
+    const num = (v, min, max) => {
         const n = Number(String(v ?? '').replace(',', '.'));
-        return Number.isFinite(n) ? n : null;
+        return Number.isFinite(n) && n >= min && n <= max ? n : null;
     };
-    const phMin = num(t.ph_min ?? t.phMin);
-    const phMax = num(t.ph_max ?? t.phMax);
-    const ecMin = num(t.ec_min ?? t.ecMin);
-    const ecMax = num(t.ec_max ?? t.ecMax);
-    const tempMin = num(t.temp_min ?? t.tempMin);
-    const tempMax = num(t.temp_max ?? t.tempMax);
-    const humMin = num(t.hum_min ?? t.humMin);
-    const humMax = num(t.hum_max ?? t.humMax);
+    const phMin = num(t.ph_min ?? t.phMin, 0, 14);
+    const phMax = num(t.ph_max ?? t.phMax, 0, 14);
+    const ecMin = num(t.ec_min ?? t.ecMin, 0, 20);
+    const ecMax = num(t.ec_max ?? t.ecMax, 0, 20);
+    const tempMin = num(t.temp_min ?? t.tempMin, -10, 80);
+    const tempMax = num(t.temp_max ?? t.tempMax, -10, 80);
+    const humMin = num(t.hum_min ?? t.humMin, 0, 100);
+    const humMax = num(t.hum_max ?? t.humMax, 0, 100);
 
     if (phMin !== null) activeThresholds.phMin = phMin;
     if (phMax !== null) activeThresholds.phMax = phMax;
@@ -371,16 +506,17 @@ async function initDatabase() {
     }
 
     await hydrateLiveStateFromDb();
-    console.log('[TeFa DB] PostgreSQL siap & akun admin default terverifikasi.');
+    console.log('[TeFa DB] PostgreSQL siap & akun admin terverifikasi.');
 }
 
 // ==============================================================================
-// Parser Payload MQTT (Mendukung format array sensors[], legacy ID, & flat JSON)
+// Parser & Validasi Ketat Payload Sensor (Anti-Poisoning / Anti-Spam)
 // ==============================================================================
-function toNumberOrNull(v) {
+function toBoundedNumber(v, min, max) {
     if (v === undefined || v === null || v === '') return null;
     const n = Number(String(v).replace(',', '.'));
-    return Number.isFinite(n) ? n : null;
+    if (!Number.isFinite(n) || n < min || n > max) return null;
+    return n;
 }
 
 function resolveReliableTimestamp(rawTs) {
@@ -395,7 +531,7 @@ function resolveReliableTimestamp(rawTs) {
 }
 
 function parseSensorPayload(raw) {
-    if (!raw || typeof raw !== 'object') return null;
+    if (!raw || typeof raw !== 'object' || containsDangerousPayload(raw)) return null;
     let payload = raw;
     if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)) {
         payload = { ...payload, ...payload.data };
@@ -403,7 +539,7 @@ function parseSensorPayload(raw) {
         payload = { ...payload, ...payload.d };
     }
 
-    const deviceId = String(payload.device_id || payload.clientId || 'DEV-TSK-01').slice(0, 64);
+    const deviceId = sanitizeDeviceId(payload.device_id || payload.clientId || 'DEV-TSK-01');
     const waktu = resolveReliableTimestamp(payload.timestamp || payload.time);
 
     let ph = null;
@@ -416,52 +552,52 @@ function parseSensorPayload(raw) {
 
     if (Array.isArray(payload.sensors)) {
         const map = {};
-        for (const s of payload.sensors) {
-            if (s && s.id) map[s.id] = s;
+        for (const s of payload.sensors.slice(0, 32)) {
+            if (s && typeof s.id === 'string') map[s.id] = s;
         }
-        const pick = (ids) => {
+        const pick = (ids, min, max) => {
             for (const id of ids) {
                 if (map[id]) {
-                    const n = toNumberOrNull(map[id].value);
+                    const n = toBoundedNumber(map[id].value, min, max);
                     if (n !== null) return n;
                 }
             }
             return null;
         };
 
-        ph = pick(['SNS-PH-001', '001pH']);
-        ec = pick(['SNS-EC-002', '002EC']);
-        light = pick(['SNS-BH-003', '003bh1750']);
-        waterTemp = pick(['SNS-WT-005', '005sensorair', 'SNS-WT-006']);
-        rssi = pick(['TEL-WIFI-001', 'kekuatan_wiFi']);
+        ph = pick(['SNS-PH-001', '001pH'], 0, 14);
+        ec = pick(['SNS-EC-002', '002EC'], 0, 30);
+        light = pick(['SNS-BH-003', '003bh1750'], 0, 200000);
+        waterTemp = pick(['SNS-WT-005', '005sensorair', 'SNS-WT-006'], -20, 100);
+        rssi = pick(['TEL-WIFI-001', 'kekuatan_wiFi'], -130, 0);
 
         const aht = map['SNS-AHT-004'];
         if (aht) {
-            airTemp = toNumberOrNull(aht.temperature !== undefined ? aht.temperature : aht.value);
-            airHum = toNumberOrNull(aht.humidity);
+            airTemp = toBoundedNumber(aht.temperature !== undefined ? aht.temperature : aht.value, -40, 90);
+            airHum = toBoundedNumber(aht.humidity, 0, 100);
         }
-        if (airTemp === null) airTemp = pick(['004aht20_temp']);
-        if (airHum === null) airHum = pick(['004aht20_hum']);
+        if (airTemp === null) airTemp = pick(['004aht20_temp'], -40, 90);
+        if (airHum === null) airHum = pick(['004aht20_hum'], 0, 100);
     } else {
-        const getFirst = (keys) => {
+        const getFirst = (keys, min, max) => {
             for (const k of keys) {
-                const n = toNumberOrNull(payload[k]);
+                const n = toBoundedNumber(payload[k], min, max);
                 if (n !== null) return n;
             }
             return null;
         };
 
-        ph = getFirst(['ph', 'pH', 'PH', 'ph_value', '001pH', 'sensor_ph']);
-        ec = getFirst(['ec', 'EC', 'ec_value', '002EC', 'sensor_ec']);
+        ph = getFirst(['ph', 'pH', 'PH', 'ph_value', '001pH', 'sensor_ph'], 0, 14);
+        ec = getFirst(['ec', 'EC', 'ec_value', '002EC', 'sensor_ec'], 0, 30);
         if (ec === null) {
-            const tds = getFirst(['tds', 'TDS', 'ppm', 'PPM']);
+            const tds = getFirst(['tds', 'TDS', 'ppm', 'PPM'], 0, 20000);
             if (tds !== null) ec = tds > 15 ? Number((tds / 640).toFixed(2)) : tds;
         }
-        light = getFirst(['light', 'lux', 'Lux', 'bh1750', 'cahaya', '003bh1750', 'intensitas_cahaya']);
-        airTemp = getFirst(['air_temp', 'airTemp', 'temp', 'temperature', 'temperatur', 'suhu_udara', 'suhu', '004aht20_temp']);
-        airHum = getFirst(['hum', 'humidity', 'air_hum', 'airHum', 'kelembapan', 'kelembaban', '004aht20_hum']);
-        waterTemp = getFirst(['water_temp', 'waterTemp', 'temp_water', 'suhu_air', '005sensorair', 'tandon_temp']);
-        rssi = getFirst(['wifi', 'wifi_rssi', 'rssi', 'kekuatan_wiFi', 'signal']);
+        light = getFirst(['light', 'lux', 'Lux', 'bh1750', 'cahaya', '003bh1750', 'intensitas_cahaya'], 0, 200000);
+        airTemp = getFirst(['air_temp', 'airTemp', 'temp', 'temperature', 'temperatur', 'suhu_udara', 'suhu', '004aht20_temp'], -40, 90);
+        airHum = getFirst(['hum', 'humidity', 'air_hum', 'airHum', 'kelembapan', 'kelembaban', '004aht20_hum'], 0, 100);
+        waterTemp = getFirst(['water_temp', 'waterTemp', 'temp_water', 'suhu_air', '005sensorair', 'tandon_temp'], -20, 100);
+        rssi = getFirst(['wifi', 'wifi_rssi', 'rssi', 'kekuatan_wiFi', 'signal'], -130, 0);
     }
 
     const hasAnySensor = [ph, ec, waterTemp, light, airTemp, airHum].some((v) => v !== null);
@@ -526,7 +662,6 @@ async function saveParsedTelemetry(parsed) {
         formattedAws = formatAwsRow(awsRes.rows[0]);
     }
 
-    // Perbarui state 24/7 di RAM server & broadcast live SSE ke semua client
     liveState.latestSensor = formattedSensor;
     liveState.recentSensors.unshift(formattedSensor);
     if (liveState.recentSensors.length > MAX_CACHE_SENSORS) {
@@ -599,7 +734,6 @@ function startMqttLogger() {
     client.on('reconnect', () => {
         mqttState.connected = false;
         if (!mqttDisconnectedSince) mqttDisconnectedSince = Date.now();
-        console.log('[TeFa MQTT Logger] Menyambung ulang ke broker MQTT...');
     });
 
     client.on('offline', () => {
@@ -613,9 +747,14 @@ function startMqttLogger() {
 
     client.on('message', async (topic, message, packet) => {
         try {
+            if (message.length > 16384) return;
             const rawStr = message.toString('utf8').trim();
             if (!rawStr) return;
             const data = JSON.parse(rawStr);
+            if (!data || typeof data !== 'object' || containsDangerousPayload(data)) {
+                console.warn(`[TeFa SECURITY] Payload MQTT mencurigakan ditolak pada [${topic}]`);
+                return;
+            }
 
             if (topic === MQTT_CONFIG.controlTopic) {
                 applyThresholdUpdate(data);
@@ -634,16 +773,22 @@ function startMqttLogger() {
             if (packet && packet.retain) return;
 
             if (topic === MQTT_CONFIG.statusTopic) {
-                const enrichedStatus = { ...data, received_at: new Date().toISOString() };
-                liveState.latestStatus = enrichedStatus;
-                liveState.settings.last_device_status = enrichedStatus;
+                const safeStatus = {
+                    device_id: sanitizeDeviceId(data.device_id),
+                    status_message: String(data.status_message || 'OK').slice(0, 120),
+                    active_interval_minutes: toBoundedNumber(data.active_interval_minutes, 1, 1440),
+                    pumps_status: data.pumps_status && typeof data.pumps_status === 'object' ? data.pumps_status : undefined,
+                    received_at: new Date().toISOString()
+                };
+                liveState.latestStatus = safeStatus;
+                liveState.settings.last_device_status = safeStatus;
                 await pool.query(
                     `INSERT INTO device_settings (key, value, updated_at)
                      VALUES ('last_device_status', $1::jsonb, NOW())
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-                    [JSON.stringify(enrichedStatus)]
+                    [JSON.stringify(safeStatus)]
                 );
-                broadcastSse('status', enrichedStatus);
+                broadcastSse('status', safeStatus);
                 return;
             }
 
@@ -668,7 +813,6 @@ function startMqttLogger() {
     });
 }
 
-// Keepalive 24/7: cek koneksi PostgreSQL & MQTT setiap 60 detik
 setInterval(async () => {
     try {
         await pool.query('SELECT 1');
@@ -687,7 +831,6 @@ setInterval(async () => {
     }
 }, 60000);
 
-// SSE heartbeat tiap 25 detik agar Nginx/Cloudflare tidak memutus stream idle
 setInterval(() => {
     if (sseClients.size === 0) return;
     for (const res of sseClients) {
@@ -700,20 +843,77 @@ setInterval(() => {
 }, 25000);
 
 // ==============================================================================
-// Express REST API + SSE Live Stream
+// Express REST API + Security Middleware
 // ==============================================================================
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
+
+// Header keamanan tambahan pada semua respons API
+app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=()');
+    next();
+});
 
 app.use(
     cors({
         origin: true,
         credentials: false,
-        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-        allowedHeaders: ['Content-Type', 'Authorization']
+        methods: ['GET', 'POST', 'PUT', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key']
     })
 );
-app.use(express.json({ limit: '1mb' }));
+
+// Rate limiter global per IP (120 req/menit)
+app.use((req, res, next) => {
+    if (req.path === '/api/stream') return next();
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(apiRateMap, ip, 120, 60 * 1000);
+    if (!rl.allowed) {
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        return res.status(429).json({ ok: false, error: 'Terlalu banyak permintaan. Coba lagi sebentar.' });
+    }
+    return next();
+});
+
+// WAF ringan di Express: tolak URL / query SQLi, XSS, webshell, dan judol
+app.use((req, res, next) => {
+    let decodedUrl = req.originalUrl || '';
+    try {
+        decodedUrl = decodeURIComponent(decodedUrl);
+    } catch {
+        return res.status(400).json({ ok: false, error: 'URL tidak valid.' });
+    }
+    if (SUSPICIOUS_PROBE_RE.test(decodedUrl)) {
+        console.warn(`[TeFa SECURITY] Permintaan mencurigakan diblokir dari ${getClientIp(req)}: ${decodedUrl.slice(0, 160)}`);
+        return res.status(403).json({ ok: false, error: 'Permintaan diblokir oleh kebijakan keamanan.' });
+    }
+    return next();
+});
+
+app.use(express.json({ limit: '32kb', strict: true }));
+
+// Tolak JSON tidak valid atau payload berbahaya / prototype pollution
+app.use((err, _req, res, next) => {
+    if (err && err.type === 'entity.parse.failed') {
+        return res.status(400).json({ ok: false, error: 'Format JSON tidak valid.' });
+    }
+    if (err && err.type === 'entity.too.large') {
+        return res.status(413).json({ ok: false, error: 'Payload terlalu besar.' });
+    }
+    return next(err);
+});
+
+app.use((req, res, next) => {
+    if (req.body && typeof req.body === 'object' && containsDangerousPayload(req.body)) {
+        console.warn(`[TeFa SECURITY] Body mencurigakan diblokir dari ${getClientIp(req)} pada ${req.path}`);
+        return res.status(403).json({ ok: false, error: 'Konten tidak diizinkan oleh filter keamanan.' });
+    }
+    return next();
+});
 
 // Health check
 app.get('/api/health', async (_req, res) => {
@@ -721,33 +921,39 @@ app.get('/api/health', async (_req, res) => {
         const counts = await pool.query(`
             SELECT
                 (SELECT COUNT(*)::int FROM data_sensor) AS sensor_count,
-                (SELECT COUNT(*)::int FROM data_aws) AS aws_count,
-                (SELECT COUNT(*)::int FROM users) AS user_count
+                (SELECT COUNT(*)::int FROM data_aws) AS aws_count
         `);
         res.json({
             ok: true,
-            mode: '24/7-always-on',
+            mode: '24/7-hardened',
             database: 'postgresql',
             dbStatus: 'connected',
-            mqtt: mqttState,
+            mqtt: {
+                connected: mqttState.connected,
+                lastMessageAt: mqttState.lastMessageAt,
+                totalLogged: mqttState.totalLogged
+            },
             sseClients: sseClients.size,
             uptimeSec: Math.floor(process.uptime()),
             counts: counts.rows[0],
             serverTime: new Date().toISOString()
         });
-    } catch (err) {
-        res.status(500).json({ ok: false, dbStatus: 'error', error: err.message });
+    } catch {
+        res.status(500).json({ ok: false, dbStatus: 'error' });
     }
 });
 
-// Snapshot live langsung dari RAM (< 2ms, tanpa tunggu MQTT baru)
+// Snapshot live langsung dari RAM (< 2ms)
 app.get('/api/live', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(buildLiveSnapshot());
 });
 
-// Server-Sent Events (SSE): langsung kirim snapshot saat tersambung + update live 24/7
+// Server-Sent Events (SSE) 24/7 dengan batas koneksi anti-DoS
 app.get('/api/stream', (req, res) => {
+    if (sseClients.size >= MAX_SSE_CLIENTS) {
+        return res.status(503).json({ ok: false, error: 'Batas koneksi live stream tercapai.' });
+    }
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -762,11 +968,11 @@ app.get('/api/stream', (req, res) => {
     });
 });
 
-// Gabungan riwayat + snapshot live dari RAM (instan tanpa tunggu query berat)
+// Gabungan riwayat + snapshot live dari RAM
 app.get('/api/history', async (req, res) => {
     try {
-        const sensorLimit = Math.min(Math.max(parseInt(req.query.sensorLimit || '600', 10) || 600, 1), 2000);
-        const awsLimit = Math.min(Math.max(parseInt(req.query.awsLimit || '500', 10) || 500, 1), 2000);
+        const sensorLimit = Math.min(Math.max(parseInt(String(req.query.sensorLimit || '600'), 10) || 600, 1), 2000);
+        const awsLimit = Math.min(Math.max(parseInt(String(req.query.awsLimit || '500'), 10) || 500, 1), 2000);
 
         res.setHeader('Cache-Control', 'no-store');
 
@@ -783,7 +989,11 @@ app.get('/api/history', async (req, res) => {
                 sensors: liveState.recentSensors.slice(0, sensorLimit),
                 aws: liveState.recentAws.slice(0, awsLimit),
                 settings: liveState.settings,
-                mqtt: mqttState,
+                mqtt: {
+                    connected: mqttState.connected,
+                    lastMessageAt: mqttState.lastMessageAt,
+                    totalLogged: mqttState.totalLogged
+                },
                 serverTime: new Date().toISOString()
             });
         }
@@ -825,7 +1035,6 @@ app.get('/api/history', async (req, res) => {
             sensors,
             aws,
             settings,
-            mqtt: mqttState,
             serverTime: new Date().toISOString()
         });
     } catch (err) {
@@ -837,7 +1046,7 @@ app.get('/api/history', async (req, res) => {
 // Daftar riwayat sensor
 app.get('/api/sensors', async (req, res) => {
     try {
-        const limit = Math.min(Math.max(parseInt(req.query.limit || '600', 10) || 600, 1), 2000);
+        const limit = Math.min(Math.max(parseInt(String(req.query.limit || '600'), 10) || 600, 1), 2000);
         if (liveState.ready && limit <= MAX_CACHE_SENSORS) {
             return res.json({ ok: true, data: liveState.recentSensors.slice(0, limit) });
         }
@@ -849,13 +1058,13 @@ app.get('/api/sensors', async (req, res) => {
             [limit]
         );
         res.json({ ok: true, data: result.rows.map(formatSensorRow) });
-    } catch (err) {
-        res.status(500).json({ ok: false, error: err.message });
+    } catch {
+        res.status(500).json({ ok: false, error: 'Gagal memuat data sensor.' });
     }
 });
 
-// Insert sensor manual / HTTP fallback
-app.post('/api/sensors', async (req, res) => {
+// Insert sensor manual / HTTP (WAJIB autentikasi X-API-Key atau Admin Bearer Token!)
+app.post('/api/sensors', requireIngestOrAdmin, async (req, res) => {
     try {
         const parsed = parseSensorPayload(req.body);
         if (!parsed) {
@@ -867,15 +1076,15 @@ app.post('/api/sensors', async (req, res) => {
             sensor: saved.sensor,
             aws: saved.aws
         });
-    } catch (err) {
-        res.status(500).json({ ok: false, error: err.message });
+    } catch {
+        res.status(500).json({ ok: false, error: 'Gagal menyimpan data sensor.' });
     }
 });
 
 // Daftar riwayat AWS
 app.get('/api/aws', async (req, res) => {
     try {
-        const limit = Math.min(Math.max(parseInt(req.query.limit || '500', 10) || 500, 1), 2000);
+        const limit = Math.min(Math.max(parseInt(String(req.query.limit || '500'), 10) || 500, 1), 2000);
         if (liveState.ready && limit <= MAX_CACHE_AWS) {
             return res.json({ ok: true, data: liveState.recentAws.slice(0, limit) });
         }
@@ -887,12 +1096,12 @@ app.get('/api/aws', async (req, res) => {
             [limit]
         );
         res.json({ ok: true, data: result.rows.map(formatAwsRow) });
-    } catch (err) {
-        res.status(500).json({ ok: false, error: err.message });
+    } catch {
+        res.status(500).json({ ok: false, error: 'Gagal memuat data AWS.' });
     }
 });
 
-// Pengaturan perangkat
+// Pengaturan perangkat (GET publik untuk sinkronisasi threshold; PUT WAJIB Admin Auth!)
 app.get('/api/settings', async (_req, res) => {
     try {
         if (liveState.ready) {
@@ -904,43 +1113,62 @@ app.get('/api/settings', async (_req, res) => {
             settings[row.key] = row.value;
         }
         res.json({ ok: true, settings });
-    } catch (err) {
-        res.status(500).json({ ok: false, error: err.message });
+    } catch {
+        res.status(500).json({ ok: false, error: 'Gagal memuat pengaturan.' });
     }
 });
 
-app.put('/api/settings/:key', async (req, res) => {
+app.put('/api/settings/:key', requireAdminAuth, async (req, res) => {
     try {
-        const key = String(req.params.key || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-        if (!key) return res.status(400).json({ ok: false, error: 'Key tidak valid.' });
-        const val = req.body && typeof req.body === 'object' ? req.body : {};
-
-        if (key === 'control_config' || key === 'dashboard_settings') {
-            applyThresholdUpdate(val);
-            if (key === 'control_config') liveState.controlConfig = val;
+        const key = String(req.params.key || '').trim();
+        if (!ALLOWED_SETTINGS_KEYS.has(key)) {
+            return res.status(400).json({ ok: false, error: 'Key pengaturan tidak diizinkan.' });
         }
-        liveState.settings[key] = val;
+        const val = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+        if (!val) {
+            return res.status(400).json({ ok: false, error: 'Format pengaturan tidak valid.' });
+        }
+
+        // Hapus apiKey AI jika masih terbawa agar tidak tersimpan di DB publik
+        const sanitizedVal = { ...val };
+        delete sanitizedVal.apiKey;
+
+        applyThresholdUpdate(sanitizedVal);
+        if (key === 'control_config') liveState.controlConfig = sanitizedVal;
+        liveState.settings[key] = sanitizedVal;
 
         await pool.query(
             `INSERT INTO device_settings (key, value, updated_at)
              VALUES ($1, $2::jsonb, NOW())
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-            [key, JSON.stringify(val)]
+            [key, JSON.stringify(sanitizedVal)]
         );
-        res.json({ ok: true, key, value: val });
-    } catch (err) {
-        res.status(500).json({ ok: false, error: err.message });
+        res.json({ ok: true, key, value: sanitizedVal });
+    } catch {
+        res.status(500).json({ ok: false, error: 'Gagal menyimpan pengaturan.' });
     }
 });
 
-// Autentikasi Admin berbasis tabel PostgreSQL `users`
+// Autentikasi Admin berbasis PostgreSQL + Proteksi Brute-Force (5x gagal -> kunci 15 menit)
 app.post('/api/auth/login', async (req, res) => {
     try {
+        const ip = getClientIp(req);
+        const failKey = `login:${ip}`;
+        const existingFail = loginFailMap.get(failKey);
+        if (existingFail && Date.now() < existingFail.resetAt && existingFail.count >= 5) {
+            const waitSec = Math.ceil((existingFail.resetAt - Date.now()) / 1000);
+            res.setHeader('Retry-After', String(waitSec));
+            return res.status(429).json({
+                ok: false,
+                error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${Math.ceil(waitSec / 60)} menit.`
+            });
+        }
+
         const username = String(req.body?.username || '').trim();
         const password = String(req.body?.password || '');
 
-        if (!username || !password) {
-            return res.status(400).json({ ok: false, error: 'Username dan password wajib diisi.' });
+        if (!username || !password || !/^[A-Za-z0-9_.@-]{1,64}$/.test(username) || password.length > 128) {
+            return res.status(400).json({ ok: false, error: 'Format username atau password tidak valid.' });
         }
 
         const result = await pool.query(
@@ -953,9 +1181,12 @@ app.post('/api/auth/login', async (req, res) => {
 
         const user = result.rows[0];
         if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
+            checkRateLimit(loginFailMap, failKey, 5, 15 * 60 * 1000);
+            console.warn(`[TeFa SECURITY] Login gagal untuk '${username}' dari ${ip}`);
             return res.status(401).json({ ok: false, error: 'Username atau Kata Sandi salah.' });
         }
 
+        loginFailMap.delete(failKey);
         const token = createAuthToken(user);
         res.json({
             ok: true,
@@ -973,12 +1204,42 @@ app.post('/api/auth/login', async (req, res) => {
     }
 });
 
-app.get('/api/auth/verify', (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const user = verifyAuthToken(token);
-    if (!user) return res.status(401).json({ ok: false, error: 'Token tidak valid atau kadaluwarsa.' });
-    res.json({ ok: true, user });
+app.get('/api/auth/verify', requireAdminAuth, (req, res) => {
+    res.json({ ok: true, user: req.authUser });
+});
+
+// Ganti password admin secara aman di PostgreSQL
+app.post('/api/auth/change-password', requireAdminAuth, async (req, res) => {
+    try {
+        const currentPassword = String(req.body?.currentPassword || '');
+        const newPassword = String(req.body?.newPassword || '');
+        if (!currentPassword || newPassword.length < 8 || newPassword.length > 128) {
+            return res.status(400).json({ ok: false, error: 'Password baru minimal 8 karakter.' });
+        }
+
+        const result = await pool.query(
+            `SELECT id, password_hash FROM users WHERE id = $1 AND is_active = TRUE LIMIT 1`,
+            [req.authUser.id]
+        );
+        const user = result.rows[0];
+        if (!user || !verifyPassword(currentPassword, user.password_hash)) {
+            return res.status(401).json({ ok: false, error: 'Password lama tidak sesuai.' });
+        }
+
+        const nextHash = hashPassword(newPassword);
+        await pool.query(
+            `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+            [nextHash, user.id]
+        );
+        res.json({ ok: true, message: 'Password admin berhasil diperbarui.' });
+    } catch {
+        res.status(500).json({ ok: false, error: 'Gagal memperbarui password.' });
+    }
+});
+
+// Fallback 404 bersih (tidak membocorkan path internal)
+app.use((_req, res) => {
+    res.status(404).json({ ok: false, error: 'Endpoint tidak ditemukan.' });
 });
 
 // ==============================================================================
@@ -1001,7 +1262,7 @@ async function boot() {
     startMqttLogger();
 
     app.listen(PORT, HOST, () => {
-        console.log(`[TeFa API] Server 24/7 aktif di http://${HOST}:${PORT}/api/health`);
+        console.log(`[TeFa API] Server 24/7 Hardened aktif di http://${HOST}:${PORT}/api/health`);
     });
 }
 
