@@ -16,7 +16,7 @@ if (fs.existsSync('/etc/tefa/db.env')) {
 dotenv.config({ path: path.join(__dirname, '.env') });
 
 // ==============================================================================
-// Konfigurasi Server, Database PostgreSQL, dan MQTT Broker
+// Konfigurasi Server, Database PostgreSQL, dan MQTT Broker (24/7 Always-On)
 // ==============================================================================
 const PORT = parseInt(process.env.API_PORT || '3001', 10);
 const HOST = process.env.API_HOST || '127.0.0.1';
@@ -30,19 +30,92 @@ const MQTT_CONFIG = {
 
 const pool = new Pool(
     process.env.DATABASE_URL
-        ? { connectionString: process.env.DATABASE_URL }
+        ? { connectionString: process.env.DATABASE_URL, max: 10, idleTimeoutMillis: 30000 }
         : {
               host: process.env.PGHOST || 'localhost',
               port: parseInt(process.env.PGPORT || '5432', 10),
               database: process.env.PGDATABASE || 'tefa_iot',
               user: process.env.PGUSER || 'tefa_user',
-              password: process.env.PGPASSWORD || 'tefa_secure_pass_2026'
+              password: process.env.PGPASSWORD || 'tefa_secure_pass_2026',
+              max: 10,
+              idleTimeoutMillis: 30000
           }
 );
 
 pool.on('error', (err) => {
     console.error('[TeFa DB] Pool error:', err.message);
 });
+
+// ==============================================================================
+// State 24/7 di RAM Server (Instant Render < 5ms saat Web/APK dibuka)
+// ==============================================================================
+const MAX_CACHE_SENSORS = 600;
+const MAX_CACHE_AWS = 500;
+
+const liveState = {
+    startedAt: new Date().toISOString(),
+    ready: false,
+    latestSensor: null,
+    latestAws: null,
+    latestStatus: null,
+    controlConfig: null,
+    settings: {},
+    recentSensors: [], // terbaru di index 0 (DESC)
+    recentAws: [],     // terbaru di index 0 (DESC)
+    minMax24h: {
+        minWaterTemp: null,
+        maxWaterTemp: null,
+        minAirTemp: null,
+        maxAirTemp: null
+    }
+};
+
+const sseClients = new Set();
+
+function broadcastSse(eventName, payload) {
+    if (sseClients.size === 0) return;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of sseClients) {
+        try {
+            res.write(frame);
+        } catch {
+            sseClients.delete(res);
+        }
+    }
+}
+
+function updateMinMax24h(waterTemp, airTemp) {
+    if (typeof waterTemp === 'number' && Number.isFinite(waterTemp)) {
+        if (liveState.minMax24h.minWaterTemp === null || waterTemp < liveState.minMax24h.minWaterTemp) {
+            liveState.minMax24h.minWaterTemp = waterTemp;
+        }
+        if (liveState.minMax24h.maxWaterTemp === null || waterTemp > liveState.minMax24h.maxWaterTemp) {
+            liveState.minMax24h.maxWaterTemp = waterTemp;
+        }
+    }
+    if (typeof airTemp === 'number' && Number.isFinite(airTemp) && airTemp > 0) {
+        if (liveState.minMax24h.minAirTemp === null || airTemp < liveState.minMax24h.minAirTemp) {
+            liveState.minMax24h.minAirTemp = airTemp;
+        }
+        if (liveState.minMax24h.maxAirTemp === null || airTemp > liveState.minMax24h.maxAirTemp) {
+            liveState.minMax24h.maxAirTemp = airTemp;
+        }
+    }
+}
+
+function buildLiveSnapshot() {
+    return {
+        ok: true,
+        latestSensor: liveState.latestSensor,
+        latestAws: liveState.latestAws,
+        latestStatus: liveState.latestStatus,
+        controlConfig: liveState.controlConfig,
+        minMax24h: liveState.minMax24h,
+        mqtt: mqttState,
+        serverUptimeSec: Math.floor(process.uptime()),
+        serverTime: new Date().toISOString()
+    };
+}
 
 // ==============================================================================
 // Utilitas Keamanan Password (scrypt bawaan Node.js — tanpa native build)
@@ -102,7 +175,37 @@ function verifyAuthToken(token) {
 }
 
 // ==============================================================================
-// Inisialisasi Schema & Seed Akun Admin Default di PostgreSQL
+// Format Baris PostgreSQL
+// ==============================================================================
+function formatSensorRow(r) {
+    return {
+        id: Number(r.id),
+        device_id: r.device_id,
+        waktu: r.waktu,
+        ph: r.ph !== null ? Number(r.ph) : null,
+        ec: r.ec !== null ? Number(r.ec) : null,
+        suhu_air: r.suhu_air !== null ? Number(r.suhu_air) : null,
+        cahaya: r.cahaya !== null ? Number(r.cahaya) : null,
+        kelembapan: r.kelembapan !== null ? Number(r.kelembapan) : null,
+        rssi: r.rssi !== null ? Number(r.rssi) : null,
+        status: Boolean(r.status)
+    };
+}
+
+function formatAwsRow(r) {
+    return {
+        id: Number(r.id),
+        device_id: r.device_id,
+        waktu: r.waktu,
+        temperatur: r.temperatur !== null ? Number(r.temperatur) : null,
+        kelembapan: r.kelembapan !== null ? Number(r.kelembapan) : null,
+        radiasi: r.radiasi !== null ? Number(r.radiasi) : null,
+        par: r.par !== null ? Number(r.par) : null
+    };
+}
+
+// ==============================================================================
+// Inisialisasi Schema, Seed Admin, & Hydrate RAM 24/7 dari PostgreSQL
 // ==============================================================================
 let activeThresholds = {
     phMin: 5.5,
@@ -114,6 +217,94 @@ let activeThresholds = {
     humMin: 50,
     humMax: 85
 };
+
+function applyThresholdUpdate(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    const t = obj.threshold && typeof obj.threshold === 'object' ? obj.threshold : obj;
+    const num = (v) => {
+        const n = Number(String(v ?? '').replace(',', '.'));
+        return Number.isFinite(n) ? n : null;
+    };
+    const phMin = num(t.ph_min ?? t.phMin);
+    const phMax = num(t.ph_max ?? t.phMax);
+    const ecMin = num(t.ec_min ?? t.ecMin);
+    const ecMax = num(t.ec_max ?? t.ecMax);
+    const tempMin = num(t.temp_min ?? t.tempMin);
+    const tempMax = num(t.temp_max ?? t.tempMax);
+    const humMin = num(t.hum_min ?? t.humMin);
+    const humMax = num(t.hum_max ?? t.humMax);
+
+    if (phMin !== null) activeThresholds.phMin = phMin;
+    if (phMax !== null) activeThresholds.phMax = phMax;
+    if (ecMin !== null) activeThresholds.ecMin = ecMin;
+    if (ecMax !== null) activeThresholds.ecMax = ecMax;
+    if (tempMin !== null) activeThresholds.tempMin = tempMin;
+    if (tempMax !== null) activeThresholds.tempMax = tempMax;
+    if (humMin !== null) activeThresholds.humMin = humMin;
+    if (humMax !== null) activeThresholds.humMax = humMax;
+}
+
+async function hydrateLiveStateFromDb() {
+    const [sensorRes, awsRes, settingsRes, mmSensorRes, mmAwsRes] = await Promise.all([
+        pool.query(
+            `SELECT id, device_id, waktu, ph, ec, suhu_air, cahaya, kelembapan, rssi, status
+             FROM data_sensor
+             ORDER BY id DESC
+             LIMIT $1`,
+            [MAX_CACHE_SENSORS]
+        ),
+        pool.query(
+            `SELECT id, device_id, waktu, temperatur, kelembapan, radiasi, par
+             FROM data_aws
+             ORDER BY id DESC
+             LIMIT $1`,
+            [MAX_CACHE_AWS]
+        ),
+        pool.query(`SELECT key, value FROM device_settings`),
+        pool.query(
+            `SELECT MIN(suhu_air) AS min_wt, MAX(suhu_air) AS max_wt
+             FROM data_sensor
+             WHERE waktu >= NOW() - INTERVAL '24 hours' AND suhu_air IS NOT NULL`
+        ),
+        pool.query(
+            `SELECT MIN(temperatur) AS min_at, MAX(temperatur) AS max_at
+             FROM data_aws
+             WHERE waktu >= NOW() - INTERVAL '24 hours' AND temperatur IS NOT NULL AND temperatur > 0`
+        )
+    ]);
+
+    liveState.recentSensors = sensorRes.rows.map(formatSensorRow);
+    liveState.recentAws = awsRes.rows.map(formatAwsRow);
+    liveState.latestSensor = liveState.recentSensors[0] || null;
+    liveState.latestAws = liveState.recentAws[0] || null;
+
+    liveState.settings = {};
+    for (const row of settingsRes.rows) {
+        liveState.settings[row.key] = row.value;
+        if (row.key === 'control_config') {
+            liveState.controlConfig = row.value;
+            applyThresholdUpdate(row.value);
+        } else if (row.key === 'dashboard_settings') {
+            applyThresholdUpdate(row.value);
+        } else if (row.key === 'last_device_status') {
+            liveState.latestStatus = row.value;
+        }
+    }
+
+    const mmS = mmSensorRes.rows[0] || {};
+    const mmA = mmAwsRes.rows[0] || {};
+    liveState.minMax24h = {
+        minWaterTemp: mmS.min_wt !== null && mmS.min_wt !== undefined ? Number(mmS.min_wt) : (liveState.latestSensor?.suhu_air ?? null),
+        maxWaterTemp: mmS.max_wt !== null && mmS.max_wt !== undefined ? Number(mmS.max_wt) : (liveState.latestSensor?.suhu_air ?? null),
+        minAirTemp: mmA.min_at !== null && mmA.min_at !== undefined ? Number(mmA.min_at) : (liveState.latestAws?.temperatur ?? null),
+        maxAirTemp: mmA.max_at !== null && mmA.max_at !== undefined ? Number(mmA.max_at) : (liveState.latestAws?.temperatur ?? null)
+    };
+
+    liveState.ready = true;
+    console.log(
+        `[TeFa RAM State] Siap 24/7 (${liveState.recentSensors.length} sensor, ${liveState.recentAws.length} AWS ter-cache di RAM).`
+    );
+}
 
 async function initDatabase() {
     await pool.query(`
@@ -164,7 +355,6 @@ async function initDatabase() {
         );
     `);
 
-    // Seed akun admin default jika belum ada
     const defaultAdmins = [
         { username: 'admin', email: 'admin@tefa.id', password: process.env.ADMIN_DEFAULT_PASSWORD || 'admin123' },
         { username: 'tefa', email: 'tefa@tefa.id', password: process.env.TEFA_DEFAULT_PASSWORD || 'mappi32' }
@@ -180,43 +370,8 @@ async function initDatabase() {
         );
     }
 
-    // Muat threshold terakhir dari device_settings jika tersedia
-    try {
-        const res = await pool.query(`SELECT key, value FROM device_settings WHERE key IN ('control_config', 'dashboard_settings')`);
-        for (const row of res.rows) {
-            applyThresholdUpdate(row.value);
-        }
-    } catch (err) {
-        console.warn('[TeFa DB] Gagal memuat threshold awal:', err.message);
-    }
-
+    await hydrateLiveStateFromDb();
     console.log('[TeFa DB] PostgreSQL siap & akun admin default terverifikasi.');
-}
-
-function applyThresholdUpdate(obj) {
-    if (!obj || typeof obj !== 'object') return;
-    const t = obj.threshold && typeof obj.threshold === 'object' ? obj.threshold : obj;
-    const num = (v) => {
-        const n = Number(String(v ?? '').replace(',', '.'));
-        return Number.isFinite(n) ? n : null;
-    };
-    const phMin = num(t.ph_min ?? t.phMin);
-    const phMax = num(t.ph_max ?? t.phMax);
-    const ecMin = num(t.ec_min ?? t.ecMin);
-    const ecMax = num(t.ec_max ?? t.ecMax);
-    const tempMin = num(t.temp_min ?? t.tempMin);
-    const tempMax = num(t.temp_max ?? t.tempMax);
-    const humMin = num(t.hum_min ?? t.humMin);
-    const humMax = num(t.hum_max ?? t.humMax);
-
-    if (phMin !== null) activeThresholds.phMin = phMin;
-    if (phMax !== null) activeThresholds.phMax = phMax;
-    if (ecMin !== null) activeThresholds.ecMin = ecMin;
-    if (ecMax !== null) activeThresholds.ecMax = ecMax;
-    if (tempMin !== null) activeThresholds.tempMin = tempMin;
-    if (tempMax !== null) activeThresholds.tempMax = tempMax;
-    if (humMin !== null) activeThresholds.humMin = humMin;
-    if (humMax !== null) activeThresholds.humMax = humMax;
 }
 
 // ==============================================================================
@@ -233,7 +388,6 @@ function resolveReliableTimestamp(rawTs) {
     if (!rawTs) return new Date(now);
     const parsed = new Date(rawTs);
     if (Number.isNaN(parsed.getTime())) return new Date(now);
-    // Jika jam ESP32 melenceng > 1 hari (misal RTC belum sinkron NTP), pakai waktu server
     if (Math.abs(now - parsed.getTime()) > 24 * 60 * 60 * 1000) {
         return new Date(now);
     }
@@ -336,7 +490,6 @@ function parseSensorPayload(raw) {
 }
 
 async function saveParsedTelemetry(parsed) {
-    // 1. Simpan ke tabel data_sensor
     const sensorRes = await pool.query(
         `INSERT INTO data_sensor (device_id, waktu, ph, ec, suhu_air, cahaya, kelembapan, rssi, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -353,9 +506,9 @@ async function saveParsedTelemetry(parsed) {
             parsed.status
         ]
     );
+    const formattedSensor = formatSensorRow(sensorRes.rows[0]);
 
-    // 2. Simpan ke tabel data_aws jika ada pembacaan suhu udara / kelembapan / cahaya
-    let awsRow = null;
+    let formattedAws = null;
     if (parsed.airTemp !== null || parsed.kelembapan !== null || parsed.radiasi !== null) {
         const awsRes = await pool.query(
             `INSERT INTO data_aws (device_id, waktu, temperatur, kelembapan, radiasi, par)
@@ -370,14 +523,38 @@ async function saveParsedTelemetry(parsed) {
                 parsed.par
             ]
         );
-        awsRow = awsRes.rows[0];
+        formattedAws = formatAwsRow(awsRes.rows[0]);
     }
 
-    return { sensor: sensorRes.rows[0], aws: awsRow };
+    // Perbarui state 24/7 di RAM server & broadcast live SSE ke semua client
+    liveState.latestSensor = formattedSensor;
+    liveState.recentSensors.unshift(formattedSensor);
+    if (liveState.recentSensors.length > MAX_CACHE_SENSORS) {
+        liveState.recentSensors.length = MAX_CACHE_SENSORS;
+    }
+
+    if (formattedAws) {
+        liveState.latestAws = formattedAws;
+        liveState.recentAws.unshift(formattedAws);
+        if (liveState.recentAws.length > MAX_CACHE_AWS) {
+            liveState.recentAws.length = MAX_CACHE_AWS;
+        }
+    }
+
+    updateMinMax24h(formattedSensor.suhu_air, formattedAws ? formattedAws.temperatur : parsed.airTemp);
+
+    broadcastSse('sensor', {
+        sensor: formattedSensor,
+        aws: formattedAws,
+        minMax24h: liveState.minMax24h,
+        serverTime: new Date().toISOString()
+    });
+
+    return { sensor: formattedSensor, aws: formattedAws };
 }
 
 // ==============================================================================
-// Service Pencatat MQTT -> PostgreSQL (Berjalan Terus di Background)
+// Service Pencatat MQTT -> PostgreSQL 24/7 + Auto-Reconnect Watchdog
 // ==============================================================================
 let mqttState = {
     connected: false,
@@ -386,41 +563,48 @@ let mqttState = {
     totalLogged: 0
 };
 
+let mqttClientRef = null;
+let mqttDisconnectedSince = 0;
 let lastSensorInsertAt = 0;
 const MIN_LOG_INTERVAL_MS = parseInt(process.env.MQTT_MIN_LOG_INTERVAL_MS || '1500', 10);
 
 function startMqttLogger() {
-    console.log(`[TeFa MQTT Logger] Menghubungkan ke ${MQTT_CONFIG.brokerUrl}...`);
+    console.log(`[TeFa MQTT Logger] Menghubungkan 24/7 ke ${MQTT_CONFIG.brokerUrl}...`);
 
     const client = mqtt.connect(MQTT_CONFIG.brokerUrl, {
         clientId: `tefa_pg_logger_${crypto.randomBytes(4).toString('hex')}`,
         protocolId: 'MQTT',
         protocolVersion: 4,
         clean: true,
-        reconnectPeriod: 5000,
+        keepalive: 30,
+        reconnectPeriod: 4000,
         connectTimeout: 15000
     });
+    mqttClientRef = client;
 
     client.on('connect', () => {
         mqttState.connected = true;
+        mqttDisconnectedSince = 0;
         console.log(`[TeFa MQTT Logger] Terhubung ke ${MQTT_CONFIG.brokerUrl}`);
         const topics = [MQTT_CONFIG.sensorTopic, MQTT_CONFIG.statusTopic, MQTT_CONFIG.controlTopic];
         client.subscribe(topics, { qos: 0 }, (err) => {
             if (err) {
                 console.error('[TeFa MQTT Logger] Gagal subscribe:', err.message);
             } else {
-                console.log('[TeFa MQTT Logger] Subscribed:', topics.join(', '));
+                console.log('[TeFa MQTT Logger] Subscribed 24/7:', topics.join(', '));
             }
         });
     });
 
     client.on('reconnect', () => {
         mqttState.connected = false;
+        if (!mqttDisconnectedSince) mqttDisconnectedSince = Date.now();
         console.log('[TeFa MQTT Logger] Menyambung ulang ke broker MQTT...');
     });
 
     client.on('offline', () => {
         mqttState.connected = false;
+        if (!mqttDisconnectedSince) mqttDisconnectedSince = Date.now();
     });
 
     client.on('error', (err) => {
@@ -433,28 +617,33 @@ function startMqttLogger() {
             if (!rawStr) return;
             const data = JSON.parse(rawStr);
 
-            // Topik control (retained) -> simpan ke device_settings
             if (topic === MQTT_CONFIG.controlTopic) {
                 applyThresholdUpdate(data);
+                liveState.controlConfig = data;
+                liveState.settings.control_config = data;
                 await pool.query(
                     `INSERT INTO device_settings (key, value, updated_at)
                      VALUES ('control_config', $1::jsonb, NOW())
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
                     [JSON.stringify(data)]
                 );
+                broadcastSse('control', data);
                 return;
             }
 
-            // Abaikan pesan retained lama pada topik sensor & status
             if (packet && packet.retain) return;
 
             if (topic === MQTT_CONFIG.statusTopic) {
+                const enrichedStatus = { ...data, received_at: new Date().toISOString() };
+                liveState.latestStatus = enrichedStatus;
+                liveState.settings.last_device_status = enrichedStatus;
                 await pool.query(
                     `INSERT INTO device_settings (key, value, updated_at)
                      VALUES ('last_device_status', $1::jsonb, NOW())
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-                    [JSON.stringify({ ...data, received_at: new Date().toISOString() })]
+                    [JSON.stringify(enrichedStatus)]
                 );
+                broadcastSse('status', enrichedStatus);
                 return;
             }
 
@@ -479,8 +668,39 @@ function startMqttLogger() {
     });
 }
 
+// Keepalive 24/7: cek koneksi PostgreSQL & MQTT setiap 60 detik
+setInterval(async () => {
+    try {
+        await pool.query('SELECT 1');
+    } catch (err) {
+        console.error('[TeFa Keepalive] PostgreSQL ping gagal:', err.message);
+    }
+
+    if (!mqttState.connected && mqttDisconnectedSince && Date.now() - mqttDisconnectedSince > 45000) {
+        console.warn('[TeFa Keepalive] MQTT terputus > 45 detik, memaksa reconnect...');
+        mqttDisconnectedSince = Date.now();
+        try {
+            if (mqttClientRef) mqttClientRef.reconnect();
+        } catch (err) {
+            console.error('[TeFa Keepalive] Reconnect gagal:', err.message);
+        }
+    }
+}, 60000);
+
+// SSE heartbeat tiap 25 detik agar Nginx/Cloudflare tidak memutus stream idle
+setInterval(() => {
+    if (sseClients.size === 0) return;
+    for (const res of sseClients) {
+        try {
+            res.write(': ping\n\n');
+        } catch {
+            sseClients.delete(res);
+        }
+    }
+}, 25000);
+
 // ==============================================================================
-// Express REST API (di-proxy via Nginx /api -> HTTPS)
+// Express REST API + SSE Live Stream
 // ==============================================================================
 const app = express();
 app.set('trust proxy', 1);
@@ -495,33 +715,6 @@ app.use(
 );
 app.use(express.json({ limit: '1mb' }));
 
-function formatSensorRow(r) {
-    return {
-        id: Number(r.id),
-        device_id: r.device_id,
-        waktu: r.waktu,
-        ph: r.ph !== null ? Number(r.ph) : null,
-        ec: r.ec !== null ? Number(r.ec) : null,
-        suhu_air: r.suhu_air !== null ? Number(r.suhu_air) : null,
-        cahaya: r.cahaya !== null ? Number(r.cahaya) : null,
-        kelembapan: r.kelembapan !== null ? Number(r.kelembapan) : null,
-        rssi: r.rssi !== null ? Number(r.rssi) : null,
-        status: Boolean(r.status)
-    };
-}
-
-function formatAwsRow(r) {
-    return {
-        id: Number(r.id),
-        device_id: r.device_id,
-        waktu: r.waktu,
-        temperatur: r.temperatur !== null ? Number(r.temperatur) : null,
-        kelembapan: r.kelembapan !== null ? Number(r.kelembapan) : null,
-        radiasi: r.radiasi !== null ? Number(r.radiasi) : null,
-        par: r.par !== null ? Number(r.par) : null
-    };
-}
-
 // Health check
 app.get('/api/health', async (_req, res) => {
     try {
@@ -533,9 +726,12 @@ app.get('/api/health', async (_req, res) => {
         `);
         res.json({
             ok: true,
+            mode: '24/7-always-on',
             database: 'postgresql',
             dbStatus: 'connected',
             mqtt: mqttState,
+            sseClients: sseClients.size,
+            uptimeSec: Math.floor(process.uptime()),
             counts: counts.rows[0],
             serverTime: new Date().toISOString()
         });
@@ -544,11 +740,53 @@ app.get('/api/health', async (_req, res) => {
     }
 });
 
-// Gabungan riwayat sensor + AWS + settings (1x request cepat untuk Web & APK)
+// Snapshot live langsung dari RAM (< 2ms, tanpa tunggu MQTT baru)
+app.get('/api/live', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildLiveSnapshot());
+});
+
+// Server-Sent Events (SSE): langsung kirim snapshot saat tersambung + update live 24/7
+app.get('/api/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    res.write(`event: init\ndata: ${JSON.stringify(buildLiveSnapshot())}\n\n`);
+    sseClients.add(res);
+
+    req.on('close', () => {
+        sseClients.delete(res);
+    });
+});
+
+// Gabungan riwayat + snapshot live dari RAM (instan tanpa tunggu query berat)
 app.get('/api/history', async (req, res) => {
     try {
         const sensorLimit = Math.min(Math.max(parseInt(req.query.sensorLimit || '600', 10) || 600, 1), 2000);
         const awsLimit = Math.min(Math.max(parseInt(req.query.awsLimit || '500', 10) || 500, 1), 2000);
+
+        res.setHeader('Cache-Control', 'no-store');
+
+        if (liveState.ready && sensorLimit <= MAX_CACHE_SENSORS && awsLimit <= MAX_CACHE_AWS) {
+            return res.json({
+                ok: true,
+                source: 'ram-cache-24x7',
+                latest: {
+                    sensor: liveState.latestSensor,
+                    aws: liveState.latestAws,
+                    status: liveState.latestStatus,
+                    minMax24h: liveState.minMax24h
+                },
+                sensors: liveState.recentSensors.slice(0, sensorLimit),
+                aws: liveState.recentAws.slice(0, awsLimit),
+                settings: liveState.settings,
+                mqtt: mqttState,
+                serverTime: new Date().toISOString()
+            });
+        }
 
         const [sensorRes, awsRes, settingsRes] = await Promise.all([
             pool.query(
@@ -565,9 +803,11 @@ app.get('/api/history', async (req, res) => {
                  LIMIT $1`,
                 [awsLimit]
             ),
-            pool.query(`SELECT key, value, updated_at FROM device_settings`)
+            pool.query(`SELECT key, value FROM device_settings`)
         ]);
 
+        const sensors = sensorRes.rows.map(formatSensorRow);
+        const aws = awsRes.rows.map(formatAwsRow);
         const settings = {};
         for (const row of settingsRes.rows) {
             settings[row.key] = row.value;
@@ -575,9 +815,17 @@ app.get('/api/history', async (req, res) => {
 
         res.json({
             ok: true,
-            sensors: sensorRes.rows.map(formatSensorRow),
-            aws: awsRes.rows.map(formatAwsRow),
+            source: 'postgresql',
+            latest: {
+                sensor: sensors[0] || liveState.latestSensor,
+                aws: aws[0] || liveState.latestAws,
+                status: settings.last_device_status || liveState.latestStatus,
+                minMax24h: liveState.minMax24h
+            },
+            sensors,
+            aws,
             settings,
+            mqtt: mqttState,
             serverTime: new Date().toISOString()
         });
     } catch (err) {
@@ -590,6 +838,9 @@ app.get('/api/history', async (req, res) => {
 app.get('/api/sensors', async (req, res) => {
     try {
         const limit = Math.min(Math.max(parseInt(req.query.limit || '600', 10) || 600, 1), 2000);
+        if (liveState.ready && limit <= MAX_CACHE_SENSORS) {
+            return res.json({ ok: true, data: liveState.recentSensors.slice(0, limit) });
+        }
         const result = await pool.query(
             `SELECT id, device_id, waktu, ph, ec, suhu_air, cahaya, kelembapan, rssi, status
              FROM data_sensor
@@ -613,8 +864,8 @@ app.post('/api/sensors', async (req, res) => {
         const saved = await saveParsedTelemetry(parsed);
         res.status(201).json({
             ok: true,
-            sensor: formatSensorRow(saved.sensor),
-            aws: saved.aws ? formatAwsRow(saved.aws) : null
+            sensor: saved.sensor,
+            aws: saved.aws
         });
     } catch (err) {
         res.status(500).json({ ok: false, error: err.message });
@@ -625,6 +876,9 @@ app.post('/api/sensors', async (req, res) => {
 app.get('/api/aws', async (req, res) => {
     try {
         const limit = Math.min(Math.max(parseInt(req.query.limit || '500', 10) || 500, 1), 2000);
+        if (liveState.ready && limit <= MAX_CACHE_AWS) {
+            return res.json({ ok: true, data: liveState.recentAws.slice(0, limit) });
+        }
         const result = await pool.query(
             `SELECT id, device_id, waktu, temperatur, kelembapan, radiasi, par
              FROM data_aws
@@ -641,7 +895,10 @@ app.get('/api/aws', async (req, res) => {
 // Pengaturan perangkat
 app.get('/api/settings', async (_req, res) => {
     try {
-        const result = await pool.query(`SELECT key, value, updated_at FROM device_settings`);
+        if (liveState.ready) {
+            return res.json({ ok: true, settings: liveState.settings });
+        }
+        const result = await pool.query(`SELECT key, value FROM device_settings`);
         const settings = {};
         for (const row of result.rows) {
             settings[row.key] = row.value;
@@ -660,7 +917,9 @@ app.put('/api/settings/:key', async (req, res) => {
 
         if (key === 'control_config' || key === 'dashboard_settings') {
             applyThresholdUpdate(val);
+            if (key === 'control_config') liveState.controlConfig = val;
         }
+        liveState.settings[key] = val;
 
         await pool.query(
             `INSERT INTO device_settings (key, value, updated_at)
@@ -723,10 +982,10 @@ app.get('/api/auth/verify', (req, res) => {
 });
 
 // ==============================================================================
-// Start Service
+// Start Service 24/7
 // ==============================================================================
 async function boot() {
-    let retries = 10;
+    let retries = 15;
     while (retries > 0) {
         try {
             await initDatabase();
@@ -742,7 +1001,7 @@ async function boot() {
     startMqttLogger();
 
     app.listen(PORT, HOST, () => {
-        console.log(`[TeFa API] REST API aktif di http://${HOST}:${PORT}/api/health`);
+        console.log(`[TeFa API] Server 24/7 aktif di http://${HOST}:${PORT}/api/health`);
     });
 }
 

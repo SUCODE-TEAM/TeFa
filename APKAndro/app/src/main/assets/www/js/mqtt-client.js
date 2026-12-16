@@ -134,6 +134,7 @@
 
     var STORAGE_KEY_LOG = 'tefa_telemetry_log_v1';
     var STORAGE_KEY_AWS_LOG = 'tefa_aws_log_v1';
+    var STORAGE_KEY_SNAPSHOT = 'tefa_latest_snapshot_v1';
     var minWaterTemp = null;
     var maxWaterTemp = null;
     var minAirTemp = null;
@@ -141,6 +142,8 @@
     var lastDeviceStatus = null;
     var lastNotifStatus = null;
     var lastTelemetryAt = 0;
+    var lastLivePacketAt = 0;
+    var sseSource = null;
     var activeIntervalMin = 1;
     var telemetryHistory = []; // live short buffer for AWS bars
     var telemetryLog = loadTelemetryLog();
@@ -963,8 +966,9 @@
         };
     }
 
-    function updateDashboardUI(payload) {
+    function updateDashboardUI(payload, options) {
         if (!payload || !Array.isArray(payload.sensors)) return;
+        var isSnapshot = !!(options && options.isSnapshot);
 
         var sensorMap = {};
         payload.sensors.forEach(function (s) {
@@ -1184,54 +1188,71 @@
         }
 
         // 6. Update Telemetry Chart & Log
-        lastTelemetryAt = Date.now();
         var entryTs = effectiveDate.getTime();
-        var logEntry = {
-            ts: entryTs,
-            time: wibTime,
-            ph: ph ? ph.value : 0,
-            ec: ec ? ec.value : 0,
-            waterTemp: waterTemp ? waterTemp.value : 0,
-            airTemp: airTemp ? airTemp.value : 0,
-            airHum: airHum ? airHum.value : null,
-            light: light ? light.value : 0
-        };
-        telemetryHistory.push(logEntry);
-        if (telemetryHistory.length > 15) telemetryHistory.shift();
+        if (!isSnapshot) {
+            lastTelemetryAt = Date.now();
+            lastLivePacketAt = Date.now();
+            var logEntry = {
+                ts: entryTs,
+                time: wibTime,
+                ph: ph ? ph.value : 0,
+                ec: ec ? ec.value : 0,
+                waterTemp: waterTemp ? waterTemp.value : 0,
+                airTemp: airTemp ? airTemp.value : 0,
+                airHum: airHum ? airHum.value : null,
+                light: light ? light.value : 0
+            };
+            telemetryHistory.push(logEntry);
+            if (telemetryHistory.length > 15) telemetryHistory.shift();
 
-        telemetryLog.push(logEntry);
-        if (telemetryLog.length > 600) telemetryLog.shift();
-        saveTelemetryLog();
+            telemetryLog.push(logEntry);
+            if (telemetryLog.length > 600) telemetryLog.shift();
+            saveTelemetryLog();
 
-        renderTelemetryChart();
+            try {
+                localStorage.setItem(STORAGE_KEY_SNAPSHOT, JSON.stringify({
+                    payload: payload,
+                    minWaterTemp: minWaterTemp,
+                    maxWaterTemp: maxWaterTemp,
+                    minAirTemp: minAirTemp,
+                    maxAirTemp: maxAirTemp,
+                    lastDeviceStatus: lastDeviceStatus,
+                    savedAt: Date.now()
+                }));
+            } catch (e) { }
 
-        // 7. Tambah ke Tabel History Sensor (#hist) & Notifikasi Sensor
-        if (typeof window.addSensorHistoryRow === 'function') {
-            window.addSensorHistoryRow({
-                time: formatDisplayTimeWithDate(effectiveIso),
-                ph: ph ? ph.value.toFixed(2) : 'N/A',
-                ppm: ec ? (ec.value.toFixed(2) + ' mS/cm') : 'N/A',
-                temp: waterTemp ? waterTemp.value.toFixed(1) : 'N/A',
-                light: light ? light.value.toFixed(1) : 'N/A',
-                hum: airHum ? (airHum.value.toFixed(1) + '%') : 'N/A',
-                status: overallStatus
-            });
-        }
-        if (typeof window.addSensorNotification === 'function') {
-            var liveNotif = buildSensorNotificationItem(
-                ph ? ph.value : null,
-                ec ? ec.value : null,
-                waterTemp ? waterTemp.value : null,
-                airHum ? airHum.value : null,
-                thr,
-                wibTime + ' WIB',
-                overallStatus === 'Warning',
-                Date.now()
-            );
-            if (liveNotif.type === 'warning' || lastNotifStatus !== 'normal') {
-                window.addSensorNotification(liveNotif);
+            renderTelemetryChart();
+
+            // 7. Tambah ke Tabel History Sensor (#hist) & Notifikasi Sensor
+            if (typeof window.addSensorHistoryRow === 'function') {
+                window.addSensorHistoryRow({
+                    time: formatDisplayTimeWithDate(effectiveIso),
+                    ph: ph ? ph.value.toFixed(2) : 'N/A',
+                    ppm: ec ? (ec.value.toFixed(2) + ' mS/cm') : 'N/A',
+                    temp: waterTemp ? waterTemp.value.toFixed(1) : 'N/A',
+                    light: light ? light.value.toFixed(1) : 'N/A',
+                    hum: airHum ? (airHum.value.toFixed(1) + '%') : 'N/A',
+                    status: overallStatus
+                });
             }
-            lastNotifStatus = liveNotif.type;
+            if (typeof window.addSensorNotification === 'function') {
+                var liveNotif = buildSensorNotificationItem(
+                    ph ? ph.value : null,
+                    ec ? ec.value : null,
+                    waterTemp ? waterTemp.value : null,
+                    airHum ? airHum.value : null,
+                    thr,
+                    wibTime + ' WIB',
+                    overallStatus === 'Warning',
+                    Date.now()
+                );
+                if (liveNotif.type === 'warning' || lastNotifStatus !== 'normal') {
+                    window.addSensorNotification(liveNotif);
+                }
+                lastNotifStatus = liveNotif.type;
+            }
+        } else if (!lastTelemetryAt) {
+            lastTelemetryAt = entryTs;
         }
 
         // 8. Update AWS (pakai data sensor yang sudah ada: AHT20 & BH1750)
@@ -1318,29 +1339,31 @@
         }
 
         // Tambah ke Tabel History AWS (Daily) & perbarui agregasi Weekly / Monthly dari awsLog khusus
-        if (airTemp || airHum || light) {
-            var radVal = light ? Number((light.value * 0.0079).toFixed(2)) : null;
-            awsLog.push({
-                ts: entryTs,
-                time: formatDisplayTimeWithDate(effectiveIso),
-                airTemp: airTemp ? airTemp.value : null,
-                airHum: airHum ? airHum.value : null,
-                light: light ? light.value : null,
-                radiasi: radVal
-            });
-            if (awsLog.length > 600) awsLog.shift();
-            saveTelemetryLog();
+        if (!isSnapshot) {
+            if (airTemp || airHum || light) {
+                var radVal = light ? Number((light.value * 0.0079).toFixed(2)) : null;
+                awsLog.push({
+                    ts: entryTs,
+                    time: formatDisplayTimeWithDate(effectiveIso),
+                    airTemp: airTemp ? airTemp.value : null,
+                    airHum: airHum ? airHum.value : null,
+                    light: light ? light.value : null,
+                    radiasi: radVal
+                });
+                if (awsLog.length > 600) awsLog.shift();
+                saveTelemetryLog();
+            }
+            if (typeof window.addAwsHistoryRow === 'function') {
+                var solarTxt = light ? ((light.value * 0.0079).toFixed(1) + ' W/m² · ' + (light.value * 0.0185).toFixed(0) + ' PAR') : '-';
+                window.addAwsHistoryRow({
+                    time: wibTime + ' WIB',
+                    temp: airTemp ? (airTemp.value.toFixed(1) + ' °C') : '-',
+                    hum: airHum ? (airHum.value.toFixed(1) + '%') : '-',
+                    solar: solarTxt
+                }, 'daily');
+            }
+            syncAwsHistoryTables(false);
         }
-        if (typeof window.addAwsHistoryRow === 'function') {
-            var solarTxt = light ? ((light.value * 0.0079).toFixed(1) + ' W/m² · ' + (light.value * 0.0185).toFixed(0) + ' PAR') : '-';
-            window.addAwsHistoryRow({
-                time: wibTime + ' WIB',
-                temp: airTemp ? (airTemp.value.toFixed(1) + ' °C') : '-',
-                hum: airHum ? (airHum.value.toFixed(1) + '%') : '-',
-                solar: solarTxt
-            }, 'daily');
-        }
-        syncAwsHistoryTables(false);
     }
 
     function formatDisplayTimeWithDate(isoString) {
@@ -1976,6 +1999,172 @@
         return isNaN(n) ? null : n;
     }
 
+    function buildPayloadFromDbRows(sensorRow, awsRow) {
+        if (!sensorRow && !awsRow) return null;
+        var sensors = [];
+        var phVal = sensorRow ? parseDbNumber(sensorRow.ph) : null;
+        var ecVal = sensorRow ? parseDbNumber(sensorRow.ec) : null;
+        var wtVal = sensorRow ? parseDbNumber(sensorRow.suhu_air) : null;
+        var lxVal = sensorRow ? parseDbNumber(sensorRow.cahaya) : null;
+        var rssiVal = sensorRow ? parseDbNumber(sensorRow.rssi) : null;
+        var airTempVal = awsRow ? parseDbNumber(awsRow.temperatur) : null;
+        var airHumVal = sensorRow ? parseDbNumber(sensorRow.kelembapan) : (awsRow ? parseDbNumber(awsRow.kelembapan) : null);
+
+        if (lxVal === null && awsRow) {
+            var radVal = parseDbNumber(awsRow.radiasi);
+            if (radVal !== null) lxVal = radVal / 0.0079;
+        }
+
+        if (rssiVal !== null) sensors.push({ id: 'TEL-WIFI-001', value: rssiVal, satuan: 'dBm' });
+        if (phVal !== null) sensors.push({ id: 'SNS-PH-001', value: phVal, satuan: 'pH' });
+        if (ecVal !== null) sensors.push({ id: 'SNS-EC-002', value: ecVal, satuan: 'mS/cm' });
+        if (lxVal !== null) sensors.push({ id: 'SNS-BH-003', value: lxVal, satuan: 'Lux' });
+        if (airTempVal !== null || airHumVal !== null) {
+            sensors.push({
+                id: 'SNS-AHT-004',
+                temperature: airTempVal,
+                humidity: airHumVal,
+                satuan_temp: '°C',
+                satuan_hum: '% RH'
+            });
+        }
+        if (wtVal !== null) sensors.push({ id: 'SNS-WT-005', value: wtVal, satuan: '°C' });
+
+        if (sensors.length === 0) return null;
+        return {
+            device_id: (sensorRow && sensorRow.device_id) || (awsRow && awsRow.device_id) || 'DEV-TSK-01',
+            timestamp: (sensorRow && sensorRow.waktu) || (awsRow && awsRow.waktu) || new Date().toISOString(),
+            sensors: sensors
+        };
+    }
+
+    function applyServerSnapshot(latest) {
+        if (!latest || typeof latest !== 'object') return;
+        var mm = latest.minMax24h;
+        if (mm && typeof mm === 'object') {
+            var minW = parseDbNumber(mm.minWaterTemp);
+            var maxW = parseDbNumber(mm.maxWaterTemp);
+            var minA = parseDbNumber(mm.minAirTemp);
+            var maxA = parseDbNumber(mm.maxAirTemp);
+            if (minW !== null) minWaterTemp = minW;
+            if (maxW !== null) maxWaterTemp = maxW;
+            if (minA !== null) minAirTemp = minA;
+            if (maxA !== null) maxAirTemp = maxA;
+        }
+
+        if (latest.status && typeof latest.status === 'object') {
+            updateDeviceStatusUI(latest.status);
+        }
+
+        var snapPayload = buildPayloadFromDbRows(latest.sensor || latest.latestSensor, latest.aws || latest.latestAws);
+        if (snapPayload) {
+            updateDashboardUI(snapPayload, { isSnapshot: true });
+            try {
+                localStorage.setItem(STORAGE_KEY_SNAPSHOT, JSON.stringify({
+                    payload: snapPayload,
+                    minWaterTemp: minWaterTemp,
+                    maxWaterTemp: maxWaterTemp,
+                    minAirTemp: minAirTemp,
+                    maxAirTemp: maxAirTemp,
+                    lastDeviceStatus: lastDeviceStatus,
+                    savedAt: Date.now()
+                }));
+            } catch (e) { }
+        }
+    }
+
+    function hydrateInstantLocalSnapshot() {
+        try {
+            var raw = localStorage.getItem(STORAGE_KEY_SNAPSHOT);
+            if (!raw) return;
+            var snap = JSON.parse(raw);
+            if (!snap || typeof snap !== 'object') return;
+            if (typeof snap.minWaterTemp === 'number') minWaterTemp = snap.minWaterTemp;
+            if (typeof snap.maxWaterTemp === 'number') maxWaterTemp = snap.maxWaterTemp;
+            if (typeof snap.minAirTemp === 'number') minAirTemp = snap.minAirTemp;
+            if (typeof snap.maxAirTemp === 'number') maxAirTemp = snap.maxAirTemp;
+            if (snap.lastDeviceStatus) {
+                updateDeviceStatusUI(snap.lastDeviceStatus);
+            }
+            if (snap.payload && Array.isArray(snap.payload.sensors)) {
+                updateDashboardUI(snap.payload, { isSnapshot: true });
+            }
+        } catch (e) { }
+    }
+
+    function initServerSseStream() {
+        if (typeof EventSource === 'undefined') return;
+        loadSavedApiConfig();
+        var baseUrl = POSTGRES_API_CONFIG.baseUrl;
+        if (!baseUrl) return;
+
+        if (sseSource) {
+            try { sseSource.close(); } catch (e) { }
+            sseSource = null;
+        }
+
+        try {
+            var streamUrl = baseUrl + '/stream';
+            var es = new EventSource(streamUrl);
+            sseSource = es;
+
+            es.addEventListener('init', function (e) {
+                try {
+                    var snap = JSON.parse(e.data);
+                    if (snap && snap.ok) {
+                        if (snap.controlConfig) applyControlSettingsFromMqtt(snap.controlConfig);
+                        applyServerSnapshot({
+                            sensor: snap.latestSensor,
+                            aws: snap.latestAws,
+                            status: snap.latestStatus,
+                            minMax24h: snap.minMax24h
+                        });
+                    }
+                } catch (err) { }
+            });
+
+            es.addEventListener('sensor', function (e) {
+                try {
+                    // Jika baru saja menerima paket langsung dari MQTT (< 1.2 detik), hindari duplikasi
+                    if (Date.now() - lastLivePacketAt < 1200) return;
+                    var evt = JSON.parse(e.data);
+                    if (evt && evt.minMax24h) {
+                        var minW = parseDbNumber(evt.minMax24h.minWaterTemp);
+                        var maxW = parseDbNumber(evt.minMax24h.maxWaterTemp);
+                        var minA = parseDbNumber(evt.minMax24h.minAirTemp);
+                        var maxA = parseDbNumber(evt.minMax24h.maxAirTemp);
+                        if (minW !== null) minWaterTemp = minW;
+                        if (maxW !== null) maxWaterTemp = maxW;
+                        if (minA !== null) minAirTemp = minA;
+                        if (maxA !== null) maxAirTemp = maxA;
+                    }
+                    var payload = buildPayloadFromDbRows(evt && evt.sensor, evt && evt.aws);
+                    if (payload) {
+                        updateDashboardUI(payload);
+                    }
+                } catch (err) { }
+            });
+
+            es.addEventListener('status', function (e) {
+                try {
+                    var st = JSON.parse(e.data);
+                    if (st) updateDeviceStatusUI(st);
+                } catch (err) { }
+            });
+
+            es.addEventListener('control', function (e) {
+                try {
+                    var ctrl = JSON.parse(e.data);
+                    if (ctrl) applyControlSettingsFromMqtt(ctrl);
+                } catch (err) { }
+            });
+
+            es.onerror = function () {
+                // EventSource otomatis reconnect sendiri; diamkan agar tidak memenuhi console saat offline
+            };
+        } catch (err) { }
+    }
+
     function fetchHistoryFromPostgres() {
         loadSavedApiConfig();
         var baseUrl = POSTGRES_API_CONFIG.baseUrl;
@@ -2108,9 +2297,27 @@
                     }).slice(-600);
                     saveTelemetryLog();
                     syncAwsHistoryTables(true);
+
+                    // Isi juga airTemp di buffer mini bars dari AWS terbaru
+                    if (awsLog.length > 0) {
+                        telemetryHistory = awsLog.slice(-15).map(function (pt) {
+                            return { airTemp: pt.airTemp, light: pt.light };
+                        });
+                    }
                 }
 
-                console.log('[TeFa PostgreSQL API] Riwayat sinkron (' + sensors.length + ' sensor, ' + awsRows.length + ' AWS).');
+                // Langsung render seluruh kartu sensor, weather, donut, threshold, AWS, & relay dari snapshot 24/7 server
+                if (data.latest) {
+                    applyServerSnapshot(data.latest);
+                } else if (sensors.length > 0 || awsRows.length > 0) {
+                    applyServerSnapshot({
+                        sensor: sensors[0] || null,
+                        aws: awsRows[0] || null,
+                        status: data.settings ? data.settings.last_device_status : null
+                    });
+                }
+
+                console.log('[TeFa PostgreSQL API] Riwayat & snapshot live 24/7 sinkron (' + sensors.length + ' sensor, ' + awsRows.length + ' AWS).');
             })
             .catch(function (err) {
                 console.warn('[TeFa PostgreSQL API] Belum dapat terhubung ke ' + baseUrl + ' (mode cache/MQTT lokal aktif):', err && err.message ? err.message : err);
@@ -2122,6 +2329,7 @@
     window.updatePostgresApiConfig = function (apiBaseUrl) {
         POSTGRES_API_CONFIG.baseUrl = normalizeApiBaseUrl(apiBaseUrl) || resolveApiBaseUrl();
         fetchHistoryFromPostgres();
+        initServerSseStream();
     };
 
     window.syncSettingsToPostgres = function (settingsObj) {
@@ -2145,7 +2353,9 @@
         loadSavedMqttConfig();
         initChartControls();
         hydrateLocalHistoryTables();
+        hydrateInstantLocalSnapshot();
         fetchHistoryFromPostgres();
+        initServerSseStream();
         // Watchdog ESP32: tandai tidak merespons jika telemetri berhenti melewati 3x interval (min 3 menit)
         setInterval(function () {
             if (!lastTelemetryAt) return;

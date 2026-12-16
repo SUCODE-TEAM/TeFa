@@ -199,9 +199,10 @@ log_ok "Dependensi backend berhasil terpasang."
 if has_systemd; then
     cat > "/etc/systemd/system/${APP_NAME}-api.service" <<EOF
 [Unit]
-Description=TeFa Smart Greenhouse PostgreSQL REST API & MQTT Logger
+Description=TeFa Smart Greenhouse 24/7 PostgreSQL REST API & MQTT Logger
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -209,7 +210,7 @@ WorkingDirectory=${BACKEND_DIR}
 EnvironmentFile=${ENV_OUTPUT_FILE}
 ExecStart=$(command -v node) ${BACKEND_DIR}/server.js
 Restart=always
-RestartSec=3
+RestartSec=2
 User=root
 
 [Install]
@@ -263,6 +264,8 @@ rsync -av --delete \
     --include='/css/**' \
     --include='/js/' \
     --include='/js/**' \
+    --include='/vendor/' \
+    --include='/vendor/**' \
     --include='/assets/' \
     --include='/assets/**' \
     --include='/img/' \
@@ -318,7 +321,7 @@ server {
     ssl_ciphers         HIGH:!aNULL:!MD5;
 
     root ${APP_DIR};
-    index index.html indexViewer.html;
+    index indexViewer.html index.html;
 
     # Security headers
     add_header X-Frame-Options "SAMEORIGIN" always;
@@ -330,6 +333,21 @@ server {
     gzip_vary on;
     gzip_min_length 1024;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    # Server-Sent Events (SSE) 24/7 tanpa buffering agar update sensor instan 0ms
+    location = /api/stream {
+        proxy_pass http://127.0.0.1:${API_PORT}/api/stream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding off;
+        proxy_read_timeout 86400s;
+    }
 
     # Reverse proxy REST API PostgreSQL ke Node.js backend
     location /api/ {
@@ -401,9 +419,10 @@ if [[ "${ENABLE_TUNNEL}" == "1" ]]; then
     if has_systemd; then
         cat > "/etc/systemd/system/${APP_NAME}-tunnel.service" <<EOF
 [Unit]
-Description=TeFa Smart Greenhouse Cloudflare HTTPS Tunnel
+Description=TeFa Smart Greenhouse 24/7 Cloudflare HTTPS Tunnel
 After=network-online.target nginx.service
 Wants=network-online.target nginx.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -433,6 +452,52 @@ EOF
             sleep 1
         done
     fi
+fi
+
+# ------------------------------------------------------------------------------
+# 7b. Pasang 24/7 Watchdog Timer (auto-recovery jika ada service berhenti)
+# ------------------------------------------------------------------------------
+if has_systemd; then
+    log_info "Memasang 24/7 Watchdog Timer (cek PostgreSQL, API, Nginx setiap 2 menit)..."
+    cat > "/usr/local/bin/${APP_NAME}-watchdog.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+systemctl is-active --quiet postgresql || systemctl restart postgresql
+systemctl is-active --quiet nginx || systemctl restart nginx
+if ! curl -fsS --max-time 5 "http://127.0.0.1:${API_PORT}/api/health" >/dev/null 2>&1; then
+    systemctl restart "${APP_NAME}-api.service"
+fi
+if systemctl is-enabled --quiet "${APP_NAME}-tunnel.service" 2>/dev/null; then
+    systemctl is-active --quiet "${APP_NAME}-tunnel.service" || systemctl restart "${APP_NAME}-tunnel.service"
+fi
+EOF
+    chmod +x "/usr/local/bin/${APP_NAME}-watchdog.sh"
+
+    cat > "/etc/systemd/system/${APP_NAME}-watchdog.service" <<EOF
+[Unit]
+Description=TeFa 24/7 Health Watchdog
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/${APP_NAME}-watchdog.sh
+EOF
+
+    cat > "/etc/systemd/system/${APP_NAME}-watchdog.timer" <<EOF
+[Unit]
+Description=Run TeFa 24/7 Health Watchdog every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+Unit=${APP_NAME}-watchdog.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+    systemctl daemon-reload
+    systemctl enable --now "${APP_NAME}-watchdog.timer" >/dev/null 2>&1 || true
+    log_ok "Watchdog 24/7 aktif (${APP_NAME}-watchdog.timer)."
 fi
 
 # ------------------------------------------------------------------------------
@@ -474,7 +539,8 @@ echo " Local Web HTTP   : http://${SERVER_IP}:${HTTP_PORT}/"
 echo " Local Web HTTPS  : https://${SERVER_IP}:${HTTPS_PORT}/"
 echo " Local REST API   : http://${SERVER_IP}:${HTTP_PORT}/api/health"
 echo " Web Root         : ${APP_DIR}"
-echo " Backend Service  : ${APP_NAME}-api.service (Node REST API + MQTT Logger)"
+echo " Backend Service  : ${APP_NAME}-api.service (24/7 RAM Cache + SSE + MQTT Logger)"
+echo " Watchdog 24/7    : ${APP_NAME}-watchdog.timer (auto-recovery tiap 2 menit)"
 echo "------------------------------------------------------------------------------"
 echo " Database         : PostgreSQL (${DB_HOST}:${DB_PORT})"
 echo " DB Name          : ${DB_NAME}"
