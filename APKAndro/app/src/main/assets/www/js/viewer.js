@@ -2133,12 +2133,55 @@
 
         var NOTIF_DELETED_IDS_KEY = 'tefa_notif_deleted_ids';
         var NOTIF_CLEARED_AT_KEY = 'tefa_notif_cleared_at';
+        var NOTIF_READ_AT_KEY = 'tefa_notif_read_at';
+        var NOTIF_DEDUP_WINDOW_MS = 10 * 60 * 1000; // Gabungkan peringatan identik dalam 10 menit
+        var MAX_NOTIFICATIONS = 30;
 
         var currentFilter = 'all';
         var isExpandedAll = false;
         var COMPACT_LIMIT = 4;
         var notifications = [];
         var unreadCount = 0;
+
+        function getNotifReadAt() {
+            try {
+                var raw = localStorage.getItem(NOTIF_READ_AT_KEY);
+                var parsed = raw ? parseInt(raw, 10) : 0;
+                return isNaN(parsed) ? 0 : parsed;
+            } catch (e) {
+                return 0;
+            }
+        }
+
+        function setNotifReadAt(ts) {
+            try {
+                localStorage.setItem(NOTIF_READ_AT_KEY, String(ts || Date.now()));
+            } catch (e) { }
+        }
+
+        function getLatestNotifTs(list) {
+            var maxTs = 0;
+            if (Array.isArray(list)) {
+                for (var i = 0; i < list.length; i++) {
+                    var t = list[i] && typeof list[i].ts === 'number' ? list[i].ts : 0;
+                    if (t > maxTs) maxTs = t;
+                }
+            }
+            return maxTs;
+        }
+
+        function computeUnreadCount(list) {
+            var readAt = getNotifReadAt();
+            var cutoff = readAt > 0 ? readAt : (Date.now() - 60 * 60 * 1000);
+            var count = 0;
+            for (var i = 0; i < list.length; i++) {
+                var n = list[i];
+                if (n && n.type === 'warning' && typeof n.ts === 'number' && n.ts > cutoff) {
+                    count++;
+                }
+            }
+            return count;
+        }
 
         function getNotifClearedAt() {
             try {
@@ -2235,6 +2278,8 @@
         }
 
         function openModal() {
+            var markTs = Math.max(Date.now(), getLatestNotifTs(notifications));
+            setNotifReadAt(markTs);
             unreadCount = 0;
             updateBadge();
             var setBackdrop = document.getElementById('settingModalBackdrop');
@@ -2319,7 +2364,9 @@
             clearAllBtn.addEventListener('click', function (e) {
                 e.stopPropagation();
                 if (notifications.length === 0) return;
-                setNotifClearedAt(Date.now());
+                var clearTs = Math.max(Date.now(), getLatestNotifTs(notifications));
+                setNotifClearedAt(clearTs);
+                setNotifReadAt(clearTs);
                 try {
                     localStorage.removeItem(NOTIF_DELETED_IDS_KEY);
                 } catch (err) { }
@@ -2379,7 +2426,7 @@
                 if (backdrop.classList.contains('open')) {
                     unreadCount = 0;
                 } else {
-                    unreadCount = notifications.filter(function (n) { return n.type === 'warning'; }).length;
+                    unreadCount = computeUnreadCount(notifications);
                 }
                 updateBadge();
                 renderList();
@@ -2460,14 +2507,32 @@
             var deletedSet = getDeletedNotifSet();
             if (deletedSet[item.id]) return;
 
+            // Gabungkan jika notifikasi teratas identik (tipe & tag sama) dalam jendela deduplikasi
+            var top = notifications[0];
+            var isDuplicateRecent = top &&
+                top.type === item.type &&
+                (top.tag || '') === (item.tag || '') &&
+                Math.abs((item.ts || Date.now()) - (top.ts || 0)) < NOTIF_DEDUP_WINDOW_MS;
+
+            if (isDuplicateRecent) {
+                notifications[0] = item;
+                updateControlsState();
+                if (backdrop.classList.contains('open')) {
+                    setNotifReadAt(Math.max(Date.now(), item.ts));
+                    renderList();
+                }
+                return;
+            }
+
             notifications.unshift(item);
-            if (notifications.length > 50) notifications.pop();
+            if (notifications.length > MAX_NOTIFICATIONS) notifications.pop();
             updateControlsState();
             if (!backdrop.classList.contains('open') && item.type === 'warning') {
-                unreadCount++;
+                unreadCount = Math.min(MAX_NOTIFICATIONS, unreadCount + 1);
                 updateBadge();
             }
             if (backdrop.classList.contains('open')) {
+                setNotifReadAt(Math.max(Date.now(), item.ts));
                 renderList();
             } else if (!isRunningInApk && item.type === 'warning') {
                 playNotificationChime();
@@ -2498,16 +2563,29 @@
                     if (clearedAt > 0 && itemTs <= clearedAt) continue;
                     ensureNotifItemIdentity(item, i);
                     if (deletedSet[item.id]) continue;
+
+                    // Deduplikasi riwayat berturut-turut dengan status & tag sama dalam 10 menit
+                    var prev = nextList.length > 0 ? nextList[nextList.length - 1] : null;
+                    if (prev &&
+                        prev.type === item.type &&
+                        (prev.tag || '') === (item.tag || '') &&
+                        Math.abs((prev.ts || 0) - itemTs) < NOTIF_DEDUP_WINDOW_MS) {
+                        continue;
+                    }
+
                     nextList.push(item);
-                    if (nextList.length >= 50) break;
+                    if (nextList.length >= MAX_NOTIFICATIONS) break;
                 }
             }
             notifications = nextList;
             updateControlsState();
             if (!backdrop.classList.contains('open')) {
-                unreadCount = notifications.filter(function (n) { return n.type === 'warning'; }).length;
+                unreadCount = computeUnreadCount(notifications);
                 updateBadge();
             } else {
+                setNotifReadAt(Math.max(Date.now(), getLatestNotifTs(notifications)));
+                unreadCount = 0;
+                updateBadge();
                 renderList();
             }
         };

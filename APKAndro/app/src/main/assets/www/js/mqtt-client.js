@@ -150,6 +150,12 @@
     var telemetryLog = loadTelemetryLog();
     var awsLog = loadAwsLog();
     var pendingSettingsPayload = null;
+    var CHART_SERIES_META = {
+        ec: { label: 'EC', unit: 'mS/cm', shortUnit: 'mS', color: '#059669', decimals: 2, defaultMin: 0, defaultMax: 3.0 },
+        ph: { label: 'pH', unit: 'pH', shortUnit: 'pH', color: '#D97706', decimals: 2, defaultMin: 0, defaultMax: 14.0 },
+        temp: { label: 'Suhu Air', unit: '°C', shortUnit: '°C', color: '#2563EB', decimals: 1, defaultMin: 15, defaultMax: 40 }
+    };
+
     var chartState = {
         initialized: false,
         animFrameId: null,
@@ -157,8 +163,14 @@
         displayedPoints: [],
         hoverIdx: -1,
         activeRange: '24J',
+        focusSeries: 'all', // 'all' | 'ec' | 'ph' | 'temp'
         visibleSeries: { ec: true, ph: true, temp: true },
-        paths: {}
+        paths: {},
+        safeBand: null,
+        nodesLayer: null,
+        endLabelsLayer: null,
+        metricBar: null,
+        scaleNote: null
     };
 
     function loadTelemetryLog() {
@@ -397,22 +409,85 @@
         var style = document.createElement('style');
         style.id = 'tefa-live-chart-styles';
         style.textContent = [
-            '#telemetri .chartbox { position: relative; cursor: crosshair; }',
-            '#telemetri .xax { position: relative; display: block; height: 22px; padding-top: 0; }',
+            '#telemetri .chartbox { position: relative; cursor: crosshair; grid-template-columns: 56px 1fr; grid-template-rows: 270px 24px; column-gap: 8px; }',
+            '#telemetri .chartbox svg.plot { height: 270px; }',
+            '#telemetri .yax { width: 56px; text-align: right; padding-right: 4px; font-size: 11px; font-weight: 600; color: #52685B; font-variant-numeric: tabular-nums; line-height: 1; }',
+            '#telemetri .xax { position: relative; display: block; height: 24px; padding-top: 0; font-size: 11px; font-weight: 500; color: #52685B; }',
             '#telemetri .xax span { position: absolute; top: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }',
-            '#telemetri .legend span { cursor: pointer; user-select: none; transition: opacity 0.2s ease; }',
-            '#telemetri .legend span.dimmed { opacity: 0.35; text-decoration: line-through; }',
+            '#telemetri .legend span { cursor: pointer; user-select: none; transition: opacity 0.2s ease, transform 0.15s ease; }',
+            '#telemetri .legend span:hover { opacity: 0.85; }',
+            '#telemetri .legend span.dimmed { opacity: 0.32; text-decoration: line-through; }',
+            '.chart-metric-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 4px; }',
+            '.chart-metric-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }',
+            '.chart-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; border: 1px solid #DDE7E1; background: #F7FAF8; color: #2F483A; font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.18s ease; font-variant-numeric: tabular-nums; }',
+            '.chart-pill:hover { border-color: #B4C9BD; background: #EEF5F0; }',
+            '.chart-pill.active { background: #0D2818; border-color: #0D2818; color: #FFFFFF; box-shadow: 0 4px 12px rgba(13,40,24,0.16); }',
+            '.chart-pill.active .chart-pill-val { color: #D8F3DC; }',
+            '.chart-pill-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }',
+            '.chart-pill-val { font-weight: 700; color: #0D2818; }',
+            '.chart-scale-note { font-size: 11px; color: #5C7466; font-weight: 500; }',
             '.chart-hover-layer { position: absolute; pointer-events: none; z-index: 5; overflow: visible; }',
+            '.chart-nodes-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; overflow: visible; }',
+            '.chart-node-pt { position: absolute; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 3px rgba(0,0,0,0.18); }',
+            '.chart-end-labels { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: visible; }',
+            '.chart-end-tag { position: absolute; right: 6px; transform: translateY(-50%); padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; box-shadow: 0 2px 6px rgba(0,0,0,0.16); }',
             '.chart-crosshair { position: absolute; top: 0; bottom: 0; width: 1.5px; background: repeating-linear-gradient(to bottom, rgba(13,40,24,0.45) 0 4px, transparent 4px 8px); opacity: 0; transition: left 0.08s ease-out, opacity 0.15s ease; }',
             '.chart-dot { position: absolute; width: 11px; height: 11px; border-radius: 50%; border: 2.5px solid #fff; transform: translate(-50%, -50%); opacity: 0; transition: left 0.08s ease-out, top 0.08s ease-out, opacity 0.15s ease; box-shadow: 0 2px 6px rgba(2,2,2,0.22); }',
-            '.chart-tooltip { position: absolute; min-width: 185px; background: rgba(255,255,255,0.98); border: none; border-radius: 12px; padding: 10px 13px; box-shadow: 0 12px 28px rgba(9,24,15,0.18), 0 4px 10px rgba(2,2,2,0.08); font-size: 12px; color: #0D2818; pointer-events: none; z-index: 10; opacity: 0; transition: left 0.08s ease-out, top 0.08s ease-out, opacity 0.15s ease; }',
+            '.chart-tooltip { position: absolute; min-width: 198px; background: rgba(255,255,255,0.98); border: 1px solid #E2ECE6; border-radius: 12px; padding: 10px 13px; box-shadow: 0 12px 28px rgba(9,24,15,0.18), 0 4px 10px rgba(2,2,2,0.08); font-size: 12px; color: #0D2818; pointer-events: none; z-index: 10; opacity: 0; transition: left 0.08s ease-out, top 0.08s ease-out, opacity 0.15s ease; }',
             '.chart-tooltip-time { font-weight: 700; font-size: 11px; color: #0D2818; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #EBF0ED; letter-spacing: 0.3px; }',
-            '.chart-tooltip-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 3px 0; font-weight: 500; }',
+            '.chart-tooltip-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 4px 0; font-weight: 500; }',
             '.chart-tooltip-label { display: flex; align-items: center; gap: 6px; color: #4A5D52; }',
             '.chart-tooltip-swatch { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }',
-            '.chart-tooltip-val { font-weight: 700; color: #0D2818; font-variant-numeric: tabular-nums; }'
+            '.chart-tooltip-val { font-weight: 700; color: #0D2818; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 5px; }',
+            '.chart-tooltip-badge { font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 99px; }',
+            '.chart-tooltip-badge.ok { background: #E6F4EA; color: #166534; }',
+            '.chart-tooltip-badge.warn { background: #FEF3C7; color: #B45309; }',
+            '@media (max-width: 600px) { #telemetri .chartbox { grid-template-columns: 46px 1fr; grid-template-rows: 220px 22px; } #telemetri .chartbox svg.plot { height: 220px; } #telemetri .yax { width: 46px; font-size: 10px; } .chart-pill { padding: 5px 9px; font-size: 11px; } .chart-end-tag { font-size: 9.5px; padding: 1.5px 5px; } }'
         ].join('\n');
         document.head.appendChild(style);
+    }
+
+    function getActiveSeriesKeys() {
+        return ['ec', 'ph', 'temp'].filter(function (k) { return !!chartState.visibleSeries[k]; });
+    }
+
+    function getSingleFocusKey() {
+        var active = getActiveSeriesKeys();
+        return active.length === 1 ? active[0] : null;
+    }
+
+    function computeDynamicDomain(dataList, key, thr) {
+        var meta = CHART_SERIES_META[key];
+        var minV = Infinity;
+        var maxV = -Infinity;
+        dataList.forEach(function (item) {
+            var v = key === 'temp' ? item.waterTemp : item[key];
+            if (typeof v === 'number' && !isNaN(v)) {
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+            }
+        });
+        if (!isFinite(minV) || !isFinite(maxV)) {
+            return { min: meta.defaultMin, max: meta.defaultMax };
+        }
+        // Ikutkan batas aman agar pita hijau selalu terlihat rapi
+        var safeMin = key === 'ec' ? thr.ecMin : (key === 'ph' ? thr.phMin : thr.tempMin);
+        var safeMax = key === 'ec' ? thr.ecMax : (key === 'ph' ? thr.phMax : thr.tempMax);
+        minV = Math.min(minV, safeMin);
+        maxV = Math.max(maxV, safeMax);
+
+        var span = Math.max(maxV - minV, key === 'temp' ? 4 : (key === 'ph' ? 1.2 : 0.6));
+        var pad = span * 0.22;
+        var domMin = Math.max(0, minV - pad);
+        var domMax = maxV + pad;
+        if (key === 'ph') domMax = Math.min(14, domMax);
+
+        // Pembulatan rapi ke kelipatan 0.5 atau 1
+        var step = key === 'temp' ? 1 : 0.5;
+        domMin = Math.floor(domMin / step) * step;
+        domMax = Math.ceil(domMax / step) * step;
+        if (domMax <= domMin) domMax = domMin + step * 4;
+        return { min: domMin, max: domMax };
     }
 
     function buildSmoothPath(pts, h, closeArea) {
@@ -427,12 +502,13 @@
             var p0 = pts[Math.max(0, i - 1)];
             var p1 = pts[i];
             var p2 = pts[i + 1];
-            var p3 = pts[Math.min(pts.length - 1, i + 2)];
+            var p3 = Math.min(pts.length - 1, i + 2);
+            var p3pt = pts[p3];
 
             var cp1x = p1.x + (p2.x - p0.x) / 6;
-            var cp1y = Math.min(h - 6, Math.max(6, p1.y + (p2.y - p0.y) / 6));
-            var cp2x = p2.x - (p3.x - p1.x) / 6;
-            var cp2y = Math.min(h - 6, Math.max(6, p2.y - (p3.y - p1.y) / 6));
+            var cp1y = Math.min(h - 8, Math.max(8, p1.y + (p2.y - p0.y) / 6));
+            var cp2x = p2.x - (p3pt.x - p1.x) / 6;
+            var cp2y = Math.min(h - 8, Math.max(8, p2.y - (p3pt.y - p1.y) / 6));
 
             d += ' C' + cp1x.toFixed(2) + ' ' + cp1y.toFixed(2) + ',' +
                 cp2x.toFixed(2) + ' ' + cp2y.toFixed(2) + ',' +
@@ -445,20 +521,32 @@
         return d;
     }
 
-    function computeSeriesCoords(dataList, w, h) {
+    function computeSeriesCoords(dataList, w, h, soloKey, thr) {
         var n = dataList.length;
-        function mapSeries(getter, maxVal) {
+        var domains = {
+            ec: { min: 0, max: 3.0 },
+            ph: { min: 0, max: 14.0 },
+            temp: { min: 15, max: 40 }
+        };
+        if (soloKey) {
+            domains[soloKey] = computeDynamicDomain(dataList, soloKey, thr);
+        }
+        function mapSeries(key, getter) {
+            var dom = domains[key];
+            var span = Math.max(0.001, dom.max - dom.min);
             return dataList.map(function (item, idx) {
                 var x = n === 1 ? w / 2 : (idx / (n - 1)) * w;
-                var ratio = Math.min(1, Math.max(0, getter(item) / maxVal));
-                var y = h - 14 - ratio * (h - 32);
+                var val = getter(item);
+                var ratio = Math.min(1, Math.max(0, (val - dom.min) / span));
+                var y = h - 16 - ratio * (h - 32);
                 return { x: x, y: y };
             });
         }
         return {
-            ec: mapSeries(function (p) { return (p.ec || 0) * 33; }, 100),
-            ph: mapSeries(function (p) { return (p.ph || 0) * 7; }, 100),
-            temp: mapSeries(function (p) { return p.waterTemp || 0; }, 50)
+            domains: domains,
+            ec: mapSeries('ec', function (p) { return p.ec || 0; }),
+            ph: mapSeries('ph', function (p) { return p.ph || 0; }),
+            temp: mapSeries('temp', function (p) { return p.waterTemp || 0; })
         };
     }
 
@@ -474,13 +562,118 @@
         return res;
     }
 
+    function ensureChartMetricBar() {
+        var chartSec = document.getElementById('telemetri');
+        if (!chartSec || chartState.metricBar) return;
+        var head = chartSec.querySelector('.chart-head');
+        if (!head) return;
+
+        var bar = document.createElement('div');
+        bar.className = 'chart-metric-bar';
+        bar.innerHTML =
+            '<div class="chart-metric-pills" role="tablist" aria-label="Filter Parameter Grafik">' +
+                '<button type="button" class="chart-pill active" data-series="all">Semua</button>' +
+                '<button type="button" class="chart-pill" data-series="ec"><i class="chart-pill-dot" style="background:#059669"></i>EC <span class="chart-pill-val" data-val="ec">-</span></button>' +
+                '<button type="button" class="chart-pill" data-series="ph"><i class="chart-pill-dot" style="background:#D97706"></i>pH <span class="chart-pill-val" data-val="ph">-</span></button>' +
+                '<button type="button" class="chart-pill" data-series="temp"><i class="chart-pill-dot" style="background:#2563EB"></i>Suhu Air <span class="chart-pill-val" data-val="temp">-</span></button>' +
+            '</div>' +
+            '<div class="chart-scale-note" id="chartScaleNote">Skala gabungan (%) · Klik parameter untuk skala asli</div>';
+
+        head.insertAdjacentElement('afterend', bar);
+        chartState.metricBar = bar;
+        chartState.scaleNote = bar.querySelector('#chartScaleNote');
+
+        bar.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('.chart-pill') : null;
+            if (!btn) return;
+            var target = btn.getAttribute('data-series') || 'all';
+            // Jika klik tombol parameter yang sudah aktif, kembali ke Semua
+            if (target !== 'all' && chartState.focusSeries === target) {
+                target = 'all';
+            }
+            setChartFocusSeries(target);
+        });
+    }
+
+    function setChartFocusSeries(mode) {
+        chartState.focusSeries = mode || 'all';
+        if (chartState.focusSeries === 'all') {
+            chartState.visibleSeries = { ec: true, ph: true, temp: true };
+        } else {
+            chartState.visibleSeries = {
+                ec: chartState.focusSeries === 'ec',
+                ph: chartState.focusSeries === 'ph',
+                temp: chartState.focusSeries === 'temp'
+            };
+        }
+        syncChartControlsUI();
+        renderTelemetryChart();
+    }
+
+    function syncChartControlsUI() {
+        var solo = getSingleFocusKey();
+        chartState.focusSeries = solo || 'all';
+
+        if (chartState.metricBar) {
+            chartState.metricBar.querySelectorAll('.chart-pill').forEach(function (btn) {
+                var s = btn.getAttribute('data-series');
+                btn.classList.toggle('active', s === chartState.focusSeries);
+            });
+        }
+        var legendSpans = document.querySelectorAll('#telemetri .legend span');
+        var keys = ['ec', 'ph', 'temp'];
+        legendSpans.forEach(function (span, idx) {
+            var k = keys[idx];
+            if (!k) return;
+            span.classList.toggle('dimmed', !chartState.visibleSeries[k]);
+            var swatch = span.querySelector('i');
+            if (swatch && CHART_SERIES_META[k]) {
+                swatch.style.background = CHART_SERIES_META[k].color;
+            }
+        });
+    }
+
+    function updateChartMetricSummary(pts) {
+        if (!chartState.metricBar || !pts || pts.length === 0) return;
+        var last = pts[pts.length - 1];
+        var elEc = chartState.metricBar.querySelector('[data-val="ec"]');
+        var elPh = chartState.metricBar.querySelector('[data-val="ph"]');
+        var elTemp = chartState.metricBar.querySelector('[data-val="temp"]');
+        if (elEc) elEc.textContent = (last.ec || 0).toFixed(2) + ' mS';
+        if (elPh) elPh.textContent = (last.ph || 0).toFixed(2);
+        if (elTemp) elTemp.textContent = (last.waterTemp || 0).toFixed(1) + '°C';
+    }
+
     function ensureChartInteractive(chartBox, svg) {
         if (chartState.initialized) return;
         chartState.initialized = true;
         injectChartStyles();
+        ensureChartMetricBar();
 
         var ns = 'http://www.w3.org/2000/svg';
-        // Buat persistent SVG paths
+
+        // Perbarui warna gradient area agar sinkron dinamis
+        var gradStops = svg.querySelectorAll('#gr stop');
+        if (gradStops.length >= 2) {
+            gradStops[0].setAttribute('stop-color', CHART_SERIES_META.ec.color);
+            gradStops[0].setAttribute('stop-opacity', '0.20');
+            gradStops[1].setAttribute('stop-color', CHART_SERIES_META.ec.color);
+            gradStops[1].setAttribute('stop-opacity', '0');
+        }
+
+        // Zona hijau batas aman (tampil saat mode fokus 1 parameter)
+        var safeBand = document.createElementNS(ns, 'rect');
+        safeBand.setAttribute('x', '0');
+        safeBand.setAttribute('width', '1260');
+        safeBand.setAttribute('y', '0');
+        safeBand.setAttribute('height', '0');
+        safeBand.setAttribute('fill', 'rgba(16, 185, 129, 0.10)');
+        safeBand.setAttribute('stroke', 'rgba(16, 185, 129, 0.35)');
+        safeBand.setAttribute('stroke-width', '1');
+        safeBand.setAttribute('stroke-dasharray', '6 4');
+        safeBand.setAttribute('vector-effect', 'non-scaling-stroke');
+        safeBand.style.display = 'none';
+
         var areaPath = document.createElementNS(ns, 'path');
         areaPath.setAttribute('class', 'live-line');
         areaPath.setAttribute('fill', 'url(#gr)');
@@ -490,52 +683,67 @@
             var p = document.createElementNS(ns, 'path');
             p.setAttribute('class', 'live-line');
             p.setAttribute('stroke', color);
-            p.setAttribute('stroke-width', '3');
+            p.setAttribute('stroke-width', '2.6');
             p.setAttribute('stroke-linecap', 'round');
             p.setAttribute('stroke-linejoin', 'round');
+            p.setAttribute('vector-effect', 'non-scaling-stroke');
             p.setAttribute('fill', 'none');
             return p;
         }
 
-        var pathEc = makeLine('#0D2818');
-        var pathPh = makeLine('#1B4332');
-        var pathTemp = makeLine('#6B9080');
+        var pathEc = makeLine(CHART_SERIES_META.ec.color);
+        var pathPh = makeLine(CHART_SERIES_META.ph.color);
+        var pathTemp = makeLine(CHART_SERIES_META.temp.color);
 
+        svg.appendChild(safeBand);
         svg.appendChild(areaPath);
         svg.appendChild(pathTemp);
         svg.appendChild(pathPh);
         svg.appendChild(pathEc);
 
+        chartState.safeBand = safeBand;
         chartState.paths = { area: areaPath, ec: pathEc, ph: pathPh, temp: pathTemp };
 
-        // Buat HTML overlay di atas svg.plot untuk crosshair, dots, dan tooltip anti-distorsi
+        // Buat HTML overlay di atas svg.plot untuk nodes, end-labels, crosshair, dots, dan tooltip anti-distorsi
         var hoverLayer = document.createElement('div');
         hoverLayer.className = 'chart-hover-layer';
+
+        var nodesLayer = document.createElement('div');
+        nodesLayer.className = 'chart-nodes-layer';
+
+        var endLabelsLayer = document.createElement('div');
+        endLabelsLayer.className = 'chart-end-labels';
 
         var crosshair = document.createElement('div');
         crosshair.className = 'chart-crosshair';
 
         var dotEc = document.createElement('div');
         dotEc.className = 'chart-dot';
-        dotEc.style.background = '#0D2818';
+        dotEc.style.background = CHART_SERIES_META.ec.color;
 
         var dotPh = document.createElement('div');
         dotPh.className = 'chart-dot';
-        dotPh.style.background = '#1B4332';
+        dotPh.style.background = CHART_SERIES_META.ph.color;
 
         var dotTemp = document.createElement('div');
         dotTemp.className = 'chart-dot';
-        dotTemp.style.background = '#6B9080';
+        dotTemp.style.background = CHART_SERIES_META.temp.color;
 
         var tooltip = document.createElement('div');
         tooltip.className = 'chart-tooltip';
 
+        hoverLayer.appendChild(nodesLayer);
+        hoverLayer.appendChild(endLabelsLayer);
         hoverLayer.appendChild(crosshair);
         hoverLayer.appendChild(dotTemp);
         hoverLayer.appendChild(dotPh);
         hoverLayer.appendChild(dotEc);
         chartBox.appendChild(hoverLayer);
         chartBox.appendChild(tooltip);
+
+        chartState.nodesLayer = nodesLayer;
+        chartState.endLabelsLayer = endLabelsLayer;
+        chartState.hoverLayer = hoverLayer;
 
         function syncLayerBounds() {
             var boxRect = chartBox.getBoundingClientRect();
@@ -546,6 +754,7 @@
             hoverLayer.style.height = svgRect.height + 'px';
             return { boxRect: boxRect, svgRect: svgRect };
         }
+        chartState.syncLayerBounds = syncLayerBounds;
 
         function showHoverAt(clientX, clientY) {
             var pts = chartState.displayedPoints;
@@ -583,22 +792,30 @@
             dotTemp.style.top = ((pTemp.y / 260) * 100).toFixed(3) + '%';
             dotTemp.style.opacity = chartState.visibleSeries.temp ? '1' : '0';
 
+            var thr = getThresholds();
+            var ecV = pt.ec || 0;
+            var phV = pt.ph || 0;
+            var wtV = pt.waterTemp || 0;
+            var ecOk = ecV >= thr.ecMin && ecV <= thr.ecMax;
+            var phOk = phV >= thr.phMin && phV <= thr.phMax;
+            var wtOk = wtV >= thr.tempMin && wtV <= thr.tempMax;
+
             var rowsHtml = ['<div class="chart-tooltip-time">' + escapeHtml(pt.time) + ' WIB</div>'];
             if (chartState.visibleSeries.ec) {
-                rowsHtml.push('<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="chart-tooltip-swatch" style="background:#0D2818"></i>EC</span><span class="chart-tooltip-val">' + (pt.ec || 0).toFixed(2) + ' mS/cm</span></div>');
+                rowsHtml.push('<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="chart-tooltip-swatch" style="background:' + CHART_SERIES_META.ec.color + '"></i>EC</span><span class="chart-tooltip-val">' + ecV.toFixed(2) + ' mS/cm <i class="chart-tooltip-badge ' + (ecOk ? 'ok' : 'warn') + '">' + (ecOk ? 'Aman' : 'Warn') + '</i></span></div>');
             }
             if (chartState.visibleSeries.ph) {
-                rowsHtml.push('<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="chart-tooltip-swatch" style="background:#1B4332"></i>pH</span><span class="chart-tooltip-val">' + (pt.ph || 0).toFixed(2) + ' pH</span></div>');
+                rowsHtml.push('<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="chart-tooltip-swatch" style="background:' + CHART_SERIES_META.ph.color + '"></i>pH</span><span class="chart-tooltip-val">' + phV.toFixed(2) + ' pH <i class="chart-tooltip-badge ' + (phOk ? 'ok' : 'warn') + '">' + (phOk ? 'Aman' : 'Warn') + '</i></span></div>');
             }
             if (chartState.visibleSeries.temp) {
-                rowsHtml.push('<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="chart-tooltip-swatch" style="background:#6B9080"></i>Water Temp</span><span class="chart-tooltip-val">' + (pt.waterTemp || 0).toFixed(1) + ' °C</span></div>');
+                rowsHtml.push('<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="chart-tooltip-swatch" style="background:' + CHART_SERIES_META.temp.color + '"></i>Suhu Air</span><span class="chart-tooltip-val">' + wtV.toFixed(1) + ' °C <i class="chart-tooltip-badge ' + (wtOk ? 'ok' : 'warn') + '">' + (wtOk ? 'Aman' : 'Warn') + '</i></span></div>');
             }
             tooltip.innerHTML = rowsHtml.join('');
 
             var cursorX = clientX - boxRect.left;
             var cursorY = clientY - boxRect.top;
-            var tipW = tooltip.offsetWidth || 190;
-            var tipH = tooltip.offsetHeight || 105;
+            var tipW = tooltip.offsetWidth || 205;
+            var tipH = tooltip.offsetHeight || 110;
 
             var tipLeft = cursorX + 16;
             if (tipLeft + tipW > boxRect.width - 8) {
@@ -631,6 +848,18 @@
         }, { passive: true });
         chartBox.addEventListener('mouseleave', hideHover);
         chartBox.addEventListener('touchend', hideHover);
+
+        var resizeTimer = null;
+        window.addEventListener('resize', function () {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(function () {
+                if (chartState.displayedPoints && chartState.displayedPoints.length > 0) {
+                    renderTelemetryChart();
+                }
+            }, 120);
+        });
+
+        syncChartControlsUI();
     }
 
     function resolveReliableTimestamp(rawTimestamp) {
@@ -713,16 +942,126 @@
 
     function applySeriesVisibility() {
         if (!chartState.paths || !chartState.paths.ec) return;
+        var solo = getSingleFocusKey();
         chartState.paths.ec.style.display = chartState.visibleSeries.ec ? '' : 'none';
-        chartState.paths.area.style.display = chartState.visibleSeries.ec ? '' : 'none';
         chartState.paths.ph.style.display = chartState.visibleSeries.ph ? '' : 'none';
         chartState.paths.temp.style.display = chartState.visibleSeries.temp ? '' : 'none';
+        // Area fill hanya tampil di mode fokus 1 parameter (atau EC saat semua tampil agar tetap bersih)
+        chartState.paths.area.style.display = (solo || chartState.visibleSeries.ec) ? '' : 'none';
+    }
+
+    function updateChartYAxis(yax, soloKey, domains, thr, h) {
+        if (!yax) return;
+        var spans = yax.querySelectorAll('span');
+        if (spans.length < 5) return;
+
+        if (soloKey) {
+            var meta = CHART_SERIES_META[soloKey];
+            var dom = domains[soloKey];
+            var step = (dom.max - dom.min) / 4;
+            for (var i = 0; i < 5; i++) {
+                var val = dom.max - step * i;
+                var txt = val.toFixed(soloKey === 'temp' ? 1 : (step < 1 ? 1 : 0));
+                spans[i].textContent = i === 0 ? (txt + (soloKey === 'temp' ? '°C' : ' ' + meta.shortUnit)) : txt;
+            }
+            if (chartState.scaleNote) {
+                var sMin = soloKey === 'ec' ? thr.ecMin : (soloKey === 'ph' ? thr.phMin : thr.tempMin);
+                var sMax = soloKey === 'ec' ? thr.ecMax : (soloKey === 'ph' ? thr.phMax : thr.tempMax);
+                chartState.scaleNote.textContent = meta.label + ' (' + meta.unit + ') · Zona hijau = batas aman (' + sMin + '–' + sMax + ')';
+            }
+            if (chartState.safeBand) {
+                var safeMin = soloKey === 'ec' ? thr.ecMin : (soloKey === 'ph' ? thr.phMin : thr.tempMin);
+                var safeMax = soloKey === 'ec' ? thr.ecMax : (soloKey === 'ph' ? thr.phMax : thr.tempMax);
+                var spanDom = Math.max(0.001, dom.max - dom.min);
+                var rTop = Math.min(1, Math.max(0, (safeMax - dom.min) / spanDom));
+                var rBot = Math.min(1, Math.max(0, (safeMin - dom.min) / spanDom));
+                var yTop = h - 16 - rTop * (h - 32);
+                var yBot = h - 16 - rBot * (h - 32);
+                chartState.safeBand.setAttribute('y', Math.min(yTop, yBot).toFixed(2));
+                chartState.safeBand.setAttribute('height', Math.max(2, Math.abs(yBot - yTop)).toFixed(2));
+                chartState.safeBand.style.display = '';
+            }
+        } else {
+            var pcts = ['100%', '75%', '50%', '25%', '0%'];
+            for (var j = 0; j < 5; j++) {
+                spans[j].textContent = pcts[j];
+            }
+            if (chartState.scaleNote) {
+                chartState.scaleNote.textContent = 'Skala relatif (EC 0–3 · pH 0–14 · Suhu 15–40°C) · Klik parameter untuk zoom skala asli';
+            }
+            if (chartState.safeBand) {
+                chartState.safeBand.style.display = 'none';
+            }
+        }
+    }
+
+    function renderChartNodesAndEndTags(pts, target, h) {
+        if (chartState.syncLayerBounds) chartState.syncLayerBounds();
+        var activeKeys = getActiveSeriesKeys();
+
+        // Render titik data halus saat titik tidak terlalu padat (<= 24 titik)
+        if (chartState.nodesLayer) {
+            if (pts.length <= 24) {
+                var nodesHtml = '';
+                activeKeys.forEach(function (k) {
+                    var color = CHART_SERIES_META[k].color;
+                    var arr = target[k];
+                    for (var i = 0; i < arr.length; i++) {
+                        var leftPct = ((arr[i].x / 1260) * 100).toFixed(2);
+                        var topPct = ((arr[i].y / h) * 100).toFixed(2);
+                        nodesHtml += '<span class="chart-node-pt" style="left:' + leftPct + '%;top:' + topPct + '%;background:' + color + '"></span>';
+                    }
+                });
+                chartState.nodesLayer.innerHTML = nodesHtml;
+            } else {
+                chartState.nodesLayer.innerHTML = '';
+            }
+        }
+
+        // Render label nilai terakhir di sisi kanan (dengan anti-tabrakan vertikal!)
+        if (chartState.endLabelsLayer) {
+            var lastIdx = pts.length - 1;
+            var lastPt = pts[lastIdx];
+            var tags = [];
+            activeKeys.forEach(function (k) {
+                var arr = target[k];
+                if (!arr || !arr[lastIdx]) return;
+                var rawVal = k === 'temp' ? (lastPt.waterTemp || 0) : (lastPt[k] || 0);
+                var meta = CHART_SERIES_META[k];
+                var labelTxt = k === 'temp'
+                    ? (rawVal.toFixed(1) + '°C')
+                    : (meta.label + ' ' + rawVal.toFixed(meta.decimals));
+                tags.push({
+                    key: k,
+                    yPct: (arr[lastIdx].y / h) * 100,
+                    color: meta.color,
+                    text: labelTxt
+                });
+            });
+            tags.sort(function (a, b) { return a.yPct - b.yPct; });
+            var minGapPct = 11.5;
+            for (var t = 1; t < tags.length; t++) {
+                if (tags[t].yPct - tags[t - 1].yPct < minGapPct) {
+                    tags[t].yPct = Math.min(92, tags[t - 1].yPct + minGapPct);
+                }
+            }
+            for (var r = tags.length - 2; r >= 0; r--) {
+                if (tags[r + 1].yPct - tags[r].yPct < minGapPct) {
+                    tags[r].yPct = Math.max(8, tags[r + 1].yPct - minGapPct);
+                }
+            }
+            chartState.endLabelsLayer.innerHTML = tags.map(function (tg) {
+                var clamped = Math.max(7, Math.min(93, tg.yPct));
+                return '<span class="chart-end-tag" style="top:' + clamped.toFixed(2) + '%;background:' + tg.color + '">' + escapeHtml(tg.text) + '</span>';
+            }).join('');
+        }
     }
 
     function renderTelemetryChart() {
         var chartBox = document.querySelector('#telemetri .chartbox');
         var chartEmpty = document.querySelector('#telemetri .chart-empty-msg');
         var svg = document.querySelector('#telemetri svg.plot');
+        var yax = document.querySelector('#telemetri .yax');
         var xax = document.querySelector('#telemetri .xax');
         if (!chartBox || !svg) return;
 
@@ -743,18 +1082,37 @@
                 chartState.paths.ph.setAttribute('d', '');
                 chartState.paths.temp.setAttribute('d', '');
             }
+            if (chartState.nodesLayer) chartState.nodesLayer.innerHTML = '';
+            if (chartState.endLabelsLayer) chartState.endLabelsLayer.innerHTML = '';
+            if (chartState.safeBand) chartState.safeBand.style.display = 'none';
             chartState.currPoints = null;
             return;
         }
 
         if (chartEmpty) chartEmpty.style.display = 'none';
         ensureChartInteractive(chartBox, svg);
+        syncChartControlsUI();
         applySeriesVisibility();
+        updateChartMetricSummary(pts);
 
         var w = 1260;
         var h = 260;
         var n = pts.length;
-        var target = computeSeriesCoords(pts, w, h);
+        var soloKey = getSingleFocusKey();
+        var thr = getThresholds();
+        var target = computeSeriesCoords(pts, w, h, soloKey, thr);
+
+        // Sinkronkan warna area fill dengan seri fokus
+        var areaKey = soloKey || 'ec';
+        var gradStops = svg.querySelectorAll('#gr stop');
+        if (gradStops.length >= 2) {
+            gradStops[0].setAttribute('stop-color', CHART_SERIES_META[areaKey].color);
+            gradStops[0].setAttribute('stop-opacity', soloKey ? '0.22' : '0.12');
+            gradStops[1].setAttribute('stop-color', CHART_SERIES_META[areaKey].color);
+            gradStops[1].setAttribute('stop-opacity', '0');
+        }
+
+        updateChartYAxis(yax, soloKey, target.domains, thr, h);
 
         var fromPts = chartState.currPoints ? {
             ec: resamplePoints(chartState.currPoints.ec, n, w),
@@ -770,17 +1128,18 @@
 
         if (!fromPts || document.hidden) {
             chartState.paths.ec.setAttribute('d', buildSmoothPath(target.ec, h, false));
-            chartState.paths.area.setAttribute('d', buildSmoothPath(target.ec, h, true));
+            chartState.paths.area.setAttribute('d', buildSmoothPath(target[areaKey], h, true));
             chartState.paths.ph.setAttribute('d', buildSmoothPath(target.ph, h, false));
             chartState.paths.temp.setAttribute('d', buildSmoothPath(target.temp, h, false));
+            renderChartNodesAndEndTags(pts, target, h);
         } else {
             var startTime = null;
-            var duration = 280;
+            var duration = 260;
 
             function step(ts) {
                 if (!startTime) startTime = ts;
                 var rawT = Math.min(1, (ts - startTime) / duration);
-                var ease = 1 - Math.pow(1 - rawT, 3); // easeOutCubic
+                var ease = 1 - Math.pow(1 - rawT, 3);
 
                 function interp(a, b) {
                     return b.map(function (pt, i) {
@@ -792,19 +1151,22 @@
                     });
                 }
 
-                var curEc = interp(fromPts.ec, target.ec);
-                var curPh = interp(fromPts.ph, target.ph);
-                var curTemp = interp(fromPts.temp, target.temp);
+                var cur = {
+                    ec: interp(fromPts.ec, target.ec),
+                    ph: interp(fromPts.ph, target.ph),
+                    temp: interp(fromPts.temp, target.temp)
+                };
 
-                chartState.paths.ec.setAttribute('d', buildSmoothPath(curEc, h, false));
-                chartState.paths.area.setAttribute('d', buildSmoothPath(curEc, h, true));
-                chartState.paths.ph.setAttribute('d', buildSmoothPath(curPh, h, false));
-                chartState.paths.temp.setAttribute('d', buildSmoothPath(curTemp, h, false));
+                chartState.paths.ec.setAttribute('d', buildSmoothPath(cur.ec, h, false));
+                chartState.paths.area.setAttribute('d', buildSmoothPath(cur[areaKey], h, true));
+                chartState.paths.ph.setAttribute('d', buildSmoothPath(cur.ph, h, false));
+                chartState.paths.temp.setAttribute('d', buildSmoothPath(cur.temp, h, false));
 
                 if (rawT < 1) {
                     chartState.animFrameId = requestAnimationFrame(step);
                 } else {
                     chartState.animFrameId = null;
+                    renderChartNodesAndEndTags(pts, target, h);
                 }
             }
             chartState.animFrameId = requestAnimationFrame(step);
@@ -825,9 +1187,16 @@
                     }
                 });
             } else {
-                var rawIndices = n <= 5
-                    ? pts.map(function (_, idx) { return idx; })
-                    : [0, Math.round((n - 1) * 0.25), Math.round((n - 1) * 0.5), Math.round((n - 1) * 0.75), n - 1];
+                var boxW = chartBox.clientWidth || 640;
+                var maxTicks = boxW < 460 ? 3 : (boxW < 760 ? 4 : 5);
+                var rawIndices = [];
+                if (n <= maxTicks) {
+                    for (var ii = 0; ii < n; ii++) rawIndices.push(ii);
+                } else {
+                    for (var ti = 0; ti < maxTicks; ti++) {
+                        rawIndices.push(Math.round((n - 1) * (ti / (maxTicks - 1))));
+                    }
+                }
                 var indices = [];
                 rawIndices.forEach(function (idx) {
                     if (indices.indexOf(idx) === -1) indices.push(idx);
@@ -1984,18 +2353,20 @@
         legendSpans.forEach(function (span, idx) {
             var key = keys[idx];
             if (!key) return;
-            span.title = 'Klik untuk tampil/sembunyikan garis';
+            span.title = 'Klik untuk tampil/sembunyikan garis (1 garis aktif = skala satuan asli)';
             span.addEventListener('click', function () {
-                // Pastikan minimal 1 garis tetap tampil
                 var activeCount = Object.keys(chartState.visibleSeries).filter(function (k) {
                     return chartState.visibleSeries[k];
                 }).length;
-                if (chartState.visibleSeries[key] && activeCount <= 1) return;
+                if (chartState.visibleSeries[key] && activeCount <= 1) {
+                    // Jika sudah tinggal 1 garis dan diklik lagi, tampilkan semua kembali
+                    setChartFocusSeries('all');
+                    return;
+                }
 
                 chartState.visibleSeries[key] = !chartState.visibleSeries[key];
-                if (chartState.visibleSeries[key]) span.classList.remove('dimmed');
-                else span.classList.add('dimmed');
-                applySeriesVisibility();
+                syncChartControlsUI();
+                renderTelemetryChart();
             });
         });
 
