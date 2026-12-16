@@ -9,7 +9,7 @@
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
         { "key": "Permissions-Policy", "value": "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)" },
-        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://api.builder.io; connect-src 'self' wss: ws: https://skadutafarm.smk2-yk.sch.id https://generativelanguage.googleapis.com https://api.groq.com https://dashscope-intl.aliyuncs.com https://api.openai.com https://api.deepseek.com https://openrouter.ai; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';" }
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://api.builder.io https://cdn.builder.io; connect-src 'self' wss: ws: https://skadutafarm.smk2-yk.sch.id https://generativelanguage.googleapis.com https://api.groq.com https://dashscope-intl.aliyuncs.com https://api.openai.com https://api.deepseek.com https://openrouter.ai; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';" }
       ]
     }
   ],

@@ -424,7 +424,7 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://api.builder.io; connect-src 'self' wss: ws: https://generativelanguage.googleapis.com https://api.groq.com https://dashscope-intl.aliyuncs.com https://api.openai.com https://api.deepseek.com https://openrouter.ai; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://api.builder.io https://cdn.builder.io; connect-src 'self' wss: ws: https://generativelanguage.googleapis.com https://api.groq.com https://dashscope-intl.aliyuncs.com https://api.openai.com https://api.deepseek.com https://openrouter.ai; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';" always;
 
     # Kompresi Gzip
     gzip on;
